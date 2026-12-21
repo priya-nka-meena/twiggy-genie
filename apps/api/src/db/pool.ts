@@ -29,13 +29,26 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
   return pool.query<T>(sql, [...params]);
 }
 
+export interface TransactionOptions {
+  isolationLevel?: 'READ UNCOMMITTED' | 'READ COMMITTED' | 'REPEATABLE READ' | 'SERIALIZABLE';
+  readOnly?: boolean;
+}
+
 export async function withTransaction<T>(
   pool: Pool,
-  fn: (client: PoolClient) => Promise<T>
+  fn: (client: PoolClient) => Promise<T>,
+  options: TransactionOptions = {}
 ): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    const modes: string[] = [];
+    if (options.isolationLevel !== undefined) {
+      modes.push(`ISOLATION LEVEL ${options.isolationLevel}`);
+    }
+    if (options.readOnly === true) {
+      modes.push('READ ONLY');
+    }
+    await client.query(`BEGIN${modes.length > 0 ? ` ${modes.join(' ')}` : ''}`);
     const result = await fn(client);
     await client.query('COMMIT');
     return result;
