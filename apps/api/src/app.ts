@@ -1,6 +1,10 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { Pool } from 'pg';
+import { createAddressesRouter } from './modules/addresses/addresses.routes.js';
+import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createCatalogRouter } from './modules/catalog/catalog.routes.js';
+import { createEvalRouter } from './modules/eval/eval.routes.js';
+import { createProfileRouter } from './modules/profile/profile.routes.js';
 import { createHealthRouter } from './routes/health.routes.js';
 
 export function createApp(pool: Pool): Express {
@@ -8,6 +12,10 @@ export function createApp(pool: Pool): Express {
   app.use(express.json());
 
   app.use(createHealthRouter(pool));
+  app.use('/api/auth', createAuthRouter(pool));
+  app.use('/api/profile', createProfileRouter(pool));
+  app.use('/api/addresses', createAddressesRouter(pool));
+  app.use('/api/eval', createEvalRouter(pool));
   app.use('/api', createCatalogRouter(pool));
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

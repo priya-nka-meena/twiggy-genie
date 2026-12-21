@@ -13,7 +13,10 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
   DATABASE_URL: z.string().trim().min(1).optional(),
-  TEST_DATABASE_URL: z.string().trim().min(1).optional()
+  TEST_DATABASE_URL: z.string().trim().min(1).optional(),
+  AUTH_TOKEN_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  EVAL_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(3600),
+  EVAL_API_SECRET: z.string().trim().min(1).optional()
 });
 
 export type AppEnv = z.infer<typeof envSchema>;
