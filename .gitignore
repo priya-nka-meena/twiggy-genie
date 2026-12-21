@@ -1,0 +1,27 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+dist/
+build/
+coverage/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local database and uploaded datasets
+*.sqlite3
+data/*
+!data/README.md
+
+# Logs and temporary files
+*.log
+.DS_Store
+Thumbs.db
