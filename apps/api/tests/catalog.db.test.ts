@@ -124,5 +124,29 @@ describe.skipIf(!testDbUrl)('catalog PostgreSQL integration', () => {
     expect(menu.body.dishes).toHaveLength(25);
     expect(menu.body.dishes[0]).toHaveProperty('price_paise');
     expect(menu.body.dishes[0]).toHaveProperty('price_inr');
+    expect(menu.body.dishes[0]).toHaveProperty('allergen_safety_note');
+
+    // Restaurant search filters & pagination
+    const blrSearch = await request(app).get(
+      '/api/restaurants?city=Bengaluru&diet=jain&allergens=peanut&sort_by=eta&limit=5&offset=0'
+    );
+    expect(blrSearch.status).toBe(200);
+    expect(blrSearch.body.restaurants.length).toBeLessThanOrEqual(5);
+    for (const r of blrSearch.body.restaurants) {
+      expect(r.city).toBe('Bengaluru');
+      expect(r.is_currently_open).toBe(true);
+      expect(typeof r.distance_km).toBe('number');
+      expect(typeof r.eta_minutes).toBe('number');
+    }
+
+    // Closed restaurants excluded by default unless include_closed=true
+    const closedSearch = await request(app).get(
+      '/api/restaurants?include_closed=true&is_open=false&limit=10'
+    );
+    expect(closedSearch.status).toBe(200);
+    for (const r of closedSearch.body.restaurants) {
+      expect(r.is_open).toBe(false);
+      expect(r.is_currently_open).toBe(false);
+    }
   });
 });

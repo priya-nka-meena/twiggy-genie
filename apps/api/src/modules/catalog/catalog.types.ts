@@ -16,6 +16,8 @@ export type DietType = (typeof DIET_TYPES)[number];
 
 export type VegType = 'veg' | 'egg' | 'nonveg';
 
+export type RestaurantSortBy = 'rating' | 'price' | 'eta';
+
 export interface RestaurantRow {
   id: string;
   name: string;
@@ -29,6 +31,8 @@ export interface RestaurantRow {
   open_hours: string;
   is_open: boolean;
   price_band: number;
+  min_dish_price_paise?: number | null;
+  min_prep_minutes?: number | null;
 }
 
 export interface DishRow {
@@ -58,6 +62,12 @@ export interface RestaurantDTO {
   is_open: boolean;
   is_currently_open: boolean;
   price_band: number;
+  min_dish_price_paise?: number;
+  min_dish_price_inr?: number;
+  min_prep_minutes?: number;
+  distance_km?: number;
+  estimated_travel_minutes?: number;
+  eta_minutes?: number;
 }
 
 export interface DishDTO {
@@ -68,6 +78,8 @@ export interface DishDTO {
   jain_friendly: boolean;
   spice_level: number;
   allergens: Allergen[] | null;
+  /** Distinguishes unknown, no listed allergens, and listed allergens without claiming allergen-free safety. */
+  allergen_safety_note: string;
   /** Canonical monetary amount in integer paise. */
   price_paise: number;
   /** Display-only INR value derived from price_paise; do not use for calculations. */
@@ -80,8 +92,14 @@ export interface RestaurantFilter {
   city?: string;
   cuisine?: string;
   isOpen?: boolean;
+  minRating?: number;
   priceBand?: number;
+  diet?: DietType;
+  excludedAllergens?: readonly Allergen[];
+  maxPricePaise?: number;
+  maxSpice?: number;
   query?: string;
+  sortBy?: 'rating' | 'price';
   limit?: number;
   offset?: number;
 }

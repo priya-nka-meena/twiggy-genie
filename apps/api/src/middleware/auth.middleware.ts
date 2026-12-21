@@ -45,3 +45,14 @@ export function requireAuth(pool: Pool) {
     }
   };
 }
+
+export function optionalAuth(pool: Pool) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const header = req.header('authorization');
+    if (!header) {
+      next();
+      return;
+    }
+    return requireAuth(pool)(req, res, next);
+  };
+}
