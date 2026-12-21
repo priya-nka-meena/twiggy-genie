@@ -15,8 +15,23 @@ import type {
   RestaurantRow,
   RestaurantSortBy
 } from './catalog.types.js';
+import {
+  buildAllergenSafetyNote,
+  resolveEffectiveDiet,
+  resolveEffectiveMaxPricePaise,
+  resolveEffectiveMaxSpice,
+  resolveExcludedAllergens
+} from '../guardrails/index.js';
 import { calculateDeliveryEta, validateCoordinates } from './geo.js';
 import { isRestaurantCurrentlyOpen } from './openHours.js';
+
+export {
+  buildAllergenSafetyNote,
+  resolveEffectiveDiet,
+  resolveEffectiveMaxPricePaise,
+  resolveEffectiveMaxSpice,
+  resolveExcludedAllergens
+};
 
 export class CatalogValidationError extends Error {
   constructor(
@@ -26,63 +41,6 @@ export class CatalogValidationError extends Error {
     super(message);
     this.name = 'CatalogValidationError';
   }
-}
-
-const DIET_STRICTNESS: Record<DietType, number> = {
-  nonveg: 0,
-  eggetarian: 1,
-  veg: 2,
-  jain: 3
-};
-
-/**
- * Ensures individual request diet preferences can never weaken a user's profile diet.
- */
-export function resolveEffectiveDiet(
-  profileDiet?: DietType,
-  requestDiet?: DietType
-): DietType | undefined {
-  if (profileDiet === undefined) {
-    return requestDiet;
-  }
-  if (requestDiet === undefined) {
-    return profileDiet;
-  }
-  return DIET_STRICTNESS[profileDiet] >= DIET_STRICTNESS[requestDiet]
-    ? profileDiet
-    : requestDiet;
-}
-
-/**
- * Combines profile and request allergen exclusions so profile restrictions are never weakened.
- */
-export function resolveExcludedAllergens(
-  profileAllergens: readonly Allergen[] = [],
-  requestAllergens: readonly Allergen[] = []
-): Allergen[] {
-  return Array.from(new Set<Allergen>([...profileAllergens, ...requestAllergens]));
-}
-
-export function resolveEffectiveMaxSpice(
-  profileMaxSpice?: number,
-  requestMaxSpice?: number
-): number | undefined {
-  if (profileMaxSpice === undefined) return requestMaxSpice;
-  if (requestMaxSpice === undefined) return profileMaxSpice;
-  return Math.min(profileMaxSpice, requestMaxSpice);
-}
-
-export function resolveEffectiveMaxPricePaise(
-  profileBudgetPaise?: number | null,
-  requestMaxPricePaise?: number
-): number | undefined {
-  if (profileBudgetPaise === undefined || profileBudgetPaise === null) {
-    return requestMaxPricePaise;
-  }
-  if (requestMaxPricePaise === undefined) {
-    return profileBudgetPaise;
-  }
-  return Math.min(profileBudgetPaise, requestMaxPricePaise);
 }
 
 export function resolveMaxPricePaiseInput(
@@ -111,16 +69,6 @@ export function resolveMaxPricePaiseInput(
  */
 export function paiseToInrDisplay(pricePaise: number): number {
   return Number((pricePaise / 100).toFixed(2));
-}
-
-export function buildAllergenSafetyNote(allergens: readonly Allergen[] | null): string {
-  if (allergens === null) {
-    return 'Allergen information unknown (excluded when allergen restrictions are active)';
-  }
-  if (allergens.length === 0) {
-    return 'No listed allergens (not a guarantee of allergen-free preparation)';
-  }
-  return `Contains listed allergens: ${allergens.join(', ')}`;
 }
 
 export function toRestaurantDTO(
