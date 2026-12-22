@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Twiggy Genie MCP Server (Streamable HTTP skeleton)"
 requires-python = ">=3.10"
 dependencies = [
-  "mcp>=1.8.0",
+  "mcp==2.3.0",
   "python-dotenv>=1.0.1",
   "starlette>=0.41.0",
   "uvicorn>=0.32.0",

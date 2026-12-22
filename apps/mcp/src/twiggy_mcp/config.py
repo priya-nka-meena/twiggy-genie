@@ -28,6 +28,8 @@ class McpSettings:
     allowed_hosts: list[str]
     allowed_origins: list[str]
     commerce_api_base_url: str
+    commerce_api_timeout_seconds: float
+    mcp_issuer_url: str
 
 
 def load_settings() -> McpSettings:
@@ -40,4 +42,6 @@ def load_settings() -> McpSettings:
             os.getenv("MCP_ALLOWED_ORIGINS", "http://127.0.0.1:*,http://localhost:*")
         ),
         commerce_api_base_url=os.getenv("COMMERCE_API_BASE_URL", "http://localhost:5000"),
+        commerce_api_timeout_seconds=float(os.getenv("COMMERCE_API_TIMEOUT_SECONDS", "10")),
+        mcp_issuer_url=os.getenv("MCP_ISSUER_URL", "http://127.0.0.1:8000"),
     )

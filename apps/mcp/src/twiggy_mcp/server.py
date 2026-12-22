@@ -1,14 +1,43 @@
+from contextlib import asynccontextmanager
+
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 import uvicorn
 
+from twiggy_mcp.api_client import CommerceApiClient
+from twiggy_mcp.auth import CommerceTokenVerifier
 from twiggy_mcp.config import load_settings
 
 settings = load_settings()
+api_client = CommerceApiClient(
+    settings.commerce_api_base_url,
+    timeout_seconds=settings.commerce_api_timeout_seconds,
+)
+token_verifier = CommerceTokenVerifier(api_client)
 
-mcp = MCPServer(name="twiggy-genie-mcp")
+
+@asynccontextmanager
+async def lifespan(_server):
+    try:
+        yield {}
+    finally:
+        await api_client.aclose()
+
+
+mcp = MCPServer(
+    name="twiggy-genie-mcp",
+    auth=AuthSettings(
+        issuer_url=settings.mcp_issuer_url,
+        resource_server_url=None,
+        validate_token_resource=False,
+        required_scopes=None,
+    ),
+    token_verifier=token_verifier,
+    lifespan=lifespan,
+)
 
 
 @mcp.custom_route("/health", methods=["GET"])
