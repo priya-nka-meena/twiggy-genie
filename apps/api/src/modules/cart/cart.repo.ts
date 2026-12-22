@@ -107,6 +107,22 @@ export async function findCartByUserId(
   return result.rows[0] ?? null;
 }
 
+export async function lockCartByUserId(
+  client: PoolClient,
+  userId: string
+): Promise<CartRow | null> {
+  const result = await client.query<CartRow>(
+    `
+    SELECT id, user_id, restaurant_id, version, created_at, updated_at
+    FROM carts
+    WHERE user_id = $1
+    FOR UPDATE
+    `,
+    [userId]
+  );
+  return result.rows[0] ?? null;
+}
+
 export async function findCartItemsWithDishes(
   db: Queryable,
   cartId: string

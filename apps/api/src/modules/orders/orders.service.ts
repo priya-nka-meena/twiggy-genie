@@ -1,0 +1,269 @@
+import type { Pool, PoolClient } from 'pg';
+import { withTransaction } from '../../db/pool.js';
+import { findRestaurantRowById, deleteAllCartItems, lockCartByUserId, findCartItemsWithDishes, updateCartRestaurantAndBumpVersion } from '../cart/cart.repo.js';
+import { paiseToInrDisplay, toRestaurantDTO } from '../catalog/catalog.service.js';
+import type { RestaurantRow } from '../catalog/catalog.types.js';
+import { evaluateCheckoutCart } from '../checkout/checkout.service.js';
+import { lockCheckoutPreviewById, markCheckoutPreviewUsed } from '../checkout/checkout.repo.js';
+import { calculateCheckoutTotalsPaise } from '../checkout/pricing.js';
+import { validateBudgetPaise, type GuardrailViolation } from '../guardrails/index.js';
+import {
+  cancelOrderIfPlaced,
+  findOrderById,
+  findOrderItemsByOrderId,
+  insertOrder,
+  insertOrderItems,
+  listOrdersByUserId,
+  lockOrderByIdAndUserId,
+  type OrderItemRow,
+  type OrderRow
+} from './orders.repo.js';
+import type { OrderDTO, OrderItemDTO, OrderStatus } from './orders.types.js';
+
+export class OrderError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    public readonly code: string,
+    message: string,
+    public readonly violations?: GuardrailViolation[]
+  ) {
+    super(message);
+    this.name = 'OrderError';
+  }
+}
+
+type NowInput = Date | (() => Date) | undefined;
+
+function resolveNow(now: NowInput): Date {
+  if (typeof now === 'function') {
+    return now();
+  }
+  return now ?? new Date();
+}
+
+function toOrderItemDTO(item: OrderItemRow): OrderItemDTO {
+  const lineTotalPaise = item.unit_price_paise * item.quantity;
+  return {
+    id: item.id,
+    dish_id: item.dish_id,
+    dish_name: item.dish_name,
+    quantity: item.quantity,
+    unit_price_paise: item.unit_price_paise,
+    unit_price_inr: paiseToInrDisplay(item.unit_price_paise),
+    line_total_paise: lineTotalPaise,
+    line_total_inr: paiseToInrDisplay(lineTotalPaise)
+  };
+}
+
+function buildOrderDTO(
+  order: OrderRow,
+  items: OrderItemRow[],
+  restaurantRow: RestaurantRow | null,
+  now: Date
+): OrderDTO {
+  const itemDtos = items.map(toOrderItemDTO);
+  const itemCount = itemDtos.reduce((sum, item) => sum + item.quantity, 0);
+  return {
+    id: order.id,
+    preview_id: order.preview_id,
+    status: order.status,
+    restaurant: restaurantRow ? toRestaurantDTO(restaurantRow, now) : null,
+    items: itemDtos,
+    item_count: itemCount,
+    subtotal_paise: order.subtotal_paise,
+    subtotal_inr: paiseToInrDisplay(order.subtotal_paise),
+    delivery_fee_paise: order.delivery_fee_paise,
+    delivery_fee_inr: paiseToInrDisplay(order.delivery_fee_paise),
+    tax_paise: order.tax_paise,
+    tax_inr: paiseToInrDisplay(order.tax_paise),
+    other_charges_paise: order.other_charges_paise,
+    other_charges_inr: paiseToInrDisplay(order.other_charges_paise),
+    total_paise: order.total_paise,
+    total_inr: paiseToInrDisplay(order.total_paise),
+    cancelled_at: order.cancelled_at ? order.cancelled_at.toISOString() : null,
+    created_at: order.created_at.toISOString(),
+    updated_at: order.updated_at.toISOString()
+  };
+}
+
+async function loadOrderDTO(
+  db: Pool | PoolClient,
+  order: OrderRow,
+  now: Date
+): Promise<OrderDTO> {
+  const [items, restaurantRow] = await Promise.all([
+    findOrderItemsByOrderId(db, order.id),
+    findRestaurantRowById(db, order.restaurant_id)
+  ]);
+  return buildOrderDTO(order, items, restaurantRow, now);
+}
+
+function assertNoOrderViolations(violations: GuardrailViolation[]): void {
+  if (violations.length > 0) {
+    throw new OrderError(
+      422,
+      'GUARDRAIL_VIOLATION',
+      violations.map((v) => v.message).join('; '),
+      violations
+    );
+  }
+}
+
+export async function placeOrder(
+  pool: Pool,
+  userId: string,
+  input: { preview_id: string; confirm: true },
+  now: NowInput = () => new Date()
+): Promise<OrderDTO> {
+  if (input.confirm !== true) {
+    throw new OrderError(400, 'CONFIRMATION_REQUIRED', 'Explicit order confirmation is required');
+  }
+
+  return withTransaction(pool, async (client) => {
+    const effectiveNow = resolveNow(now);
+    const preview = await lockCheckoutPreviewById(client, input.preview_id);
+    if (!preview || preview.user_id !== userId) {
+      throw new OrderError(404, 'PREVIEW_NOT_FOUND', 'Checkout preview not found');
+    }
+    if (preview.used_at !== null) {
+      throw new OrderError(409, 'PREVIEW_ALREADY_USED', 'Checkout preview has already been used');
+    }
+    if (preview.expires_at.getTime() <= effectiveNow.getTime()) {
+      throw new OrderError(409, 'PREVIEW_EXPIRED', 'Checkout preview has expired');
+    }
+
+    const cart = await lockCartByUserId(client, userId);
+    if (!cart || cart.id !== preview.cart_id) {
+      throw new OrderError(409, 'PREVIEW_STALE', 'Cart changed after checkout preview was created');
+    }
+    if (cart.version !== preview.cart_version || cart.restaurant_id !== preview.restaurant_id) {
+      throw new OrderError(409, 'PREVIEW_STALE', 'Cart changed after checkout preview was created');
+    }
+
+    const items = await findCartItemsWithDishes(client, cart.id);
+    if (items.length === 0) {
+      throw new OrderError(422, 'EMPTY_CART', 'Cannot place an order for an empty cart');
+    }
+
+    const restaurantRow = await findRestaurantRowById(client, preview.restaurant_id);
+    if (!restaurantRow) {
+      throw new OrderError(404, 'RESTAURANT_NOT_FOUND', 'Order restaurant not found');
+    }
+
+    const evaluation = await evaluateCheckoutCart(
+      client,
+      userId,
+      cart,
+      items,
+      restaurantRow,
+      effectiveNow
+    );
+    assertNoOrderViolations(evaluation.violations);
+
+    const totals = calculateCheckoutTotalsPaise(evaluation.subtotalPaise);
+    const totalsChanged =
+      totals.items_subtotal_paise !== preview.subtotal_paise ||
+      totals.delivery_fee_paise !== preview.delivery_fee_paise ||
+      totals.tax_paise !== preview.tax_paise ||
+      totals.other_charges_paise !== preview.other_charges_paise ||
+      totals.total_paise !== preview.total_paise;
+    if (totalsChanged) {
+      throw new OrderError(
+        409,
+        'PREVIEW_STALE',
+        'Prices or charges changed after checkout preview was created'
+      );
+    }
+
+    const budgetViolations = validateBudgetPaise(totals.total_paise, {
+      ...(evaluation.profile?.default_budget_paise !== null &&
+      evaluation.profile?.default_budget_paise !== undefined
+        ? { maxBudgetPaise: evaluation.profile.default_budget_paise }
+        : {}),
+      highValueAcknowledged: input.confirm === true
+    });
+    assertNoOrderViolations(budgetViolations);
+
+    const order = await insertOrder(client, {
+      userId,
+      previewId: preview.id,
+      restaurantId: preview.restaurant_id,
+      subtotalPaise: totals.items_subtotal_paise,
+      deliveryFeePaise: totals.delivery_fee_paise,
+      taxPaise: totals.tax_paise,
+      otherChargesPaise: totals.other_charges_paise,
+      totalPaise: totals.total_paise,
+      createdAt: effectiveNow
+    });
+
+    await insertOrderItems(
+      client,
+      order.id,
+      items.map((item) => ({
+        dishId: item.dish_id,
+        dishName: item.dish_name,
+        quantity: item.quantity,
+        unitPricePaise: item.price_paise
+      }))
+    );
+
+    const markedUsed = await markCheckoutPreviewUsed(client, preview.id);
+    if (!markedUsed) {
+      throw new OrderError(409, 'PREVIEW_ALREADY_USED', 'Checkout preview has already been used');
+    }
+
+    await deleteAllCartItems(client, cart.id);
+    await updateCartRestaurantAndBumpVersion(client, cart.id, null);
+
+    return loadOrderDTO(client, order, effectiveNow);
+  });
+}
+
+export async function listUserOrders(pool: Pool, userId: string, now: NowInput = () => new Date()): Promise<OrderDTO[]> {
+  const effectiveNow = resolveNow(now);
+  const orders = await listOrdersByUserId(pool, userId);
+  return Promise.all(orders.map((order) => loadOrderDTO(pool, order, effectiveNow)));
+}
+
+export async function getUserOrder(
+  pool: Pool,
+  userId: string,
+  orderId: string,
+  now: NowInput = () => new Date()
+): Promise<OrderDTO> {
+  const effectiveNow = resolveNow(now);
+  const order = await findOrderById(pool, orderId);
+  if (!order || order.user_id !== userId) {
+    throw new OrderError(404, 'ORDER_NOT_FOUND', 'Order not found');
+  }
+  return loadOrderDTO(pool, order, effectiveNow);
+}
+
+export async function cancelUserOrder(
+  pool: Pool,
+  userId: string,
+  orderId: string,
+  now: NowInput = () => new Date()
+): Promise<OrderDTO> {
+  return withTransaction(pool, async (client) => {
+    const effectiveNow = resolveNow(now);
+    const order = await lockOrderByIdAndUserId(client, orderId, userId);
+    if (!order) {
+      throw new OrderError(404, 'ORDER_NOT_FOUND', 'Order not found');
+    }
+    if (order.status !== 'placed') {
+      throw new OrderError(
+        409,
+        'ORDER_NOT_CANCELLABLE',
+        `Order cannot be cancelled from status '${order.status}'`
+      );
+    }
+
+    const cancelled = await cancelOrderIfPlaced(client, orderId, effectiveNow);
+    if (!cancelled) {
+      throw new OrderError(409, 'ORDER_NOT_CANCELLABLE', 'Order cannot be cancelled');
+    }
+
+    return loadOrderDTO(client, cancelled, effectiveNow);
+  });
+}

@@ -4,7 +4,9 @@ import { createAddressesRouter } from './modules/addresses/addresses.routes.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createCartRouter } from './modules/cart/cart.routes.js';
 import { createCatalogRouter } from './modules/catalog/catalog.routes.js';
+import { createCheckoutRouter } from './modules/checkout/checkout.routes.js';
 import { createEvalRouter } from './modules/eval/eval.routes.js';
+import { createOrdersRouter } from './modules/orders/orders.routes.js';
 import { createProfileRouter } from './modules/profile/profile.routes.js';
 import { createHealthRouter } from './routes/health.routes.js';
 
@@ -21,6 +23,8 @@ export function createApp(pool: Pool, options: AppOptions = {}): Express {
   app.use('/api/profile', createProfileRouter(pool));
   app.use('/api/addresses', createAddressesRouter(pool));
   app.use('/api/cart', createCartRouter(pool, options.now));
+  app.use('/api/checkout', createCheckoutRouter(pool, options.now));
+  app.use('/api/orders', createOrdersRouter(pool, options.now));
   app.use('/api/eval', createEvalRouter(pool));
   app.use('/api', createCatalogRouter(pool));
 
