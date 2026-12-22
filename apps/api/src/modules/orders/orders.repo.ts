@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import type { OrderStatus } from './orders.types.js';
+import type { StoredOrderStatus } from './orders.types.js';
 
 type Queryable = Pool | PoolClient;
 
@@ -8,12 +8,15 @@ export interface OrderRow {
   user_id: string;
   preview_id: string;
   restaurant_id: string;
-  status: OrderStatus;
+  status: StoredOrderStatus;
   subtotal_paise: number;
   delivery_fee_paise: number;
   tax_paise: number;
   other_charges_paise: number;
   total_paise: number;
+  prep_minutes: number | null;
+  travel_minutes: number | null;
+  eta_minutes: number | null;
   cancelled_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -40,6 +43,9 @@ export async function insertOrder(
     taxPaise: number;
     otherChargesPaise: number;
     totalPaise: number;
+    prepMinutes: number;
+    travelMinutes: number;
+    etaMinutes: number;
     createdAt: Date;
   }
 ): Promise<OrderRow> {
@@ -48,10 +54,12 @@ export async function insertOrder(
     INSERT INTO orders (
       user_id, preview_id, restaurant_id, status,
       subtotal_paise, delivery_fee_paise, tax_paise, other_charges_paise, total_paise,
+      prep_minutes, travel_minutes, eta_minutes,
       created_at, updated_at
-    ) VALUES ($1, $2, $3, 'placed', $4, $5, $6, $7, $8, $9, $9)
+    ) VALUES ($1, $2, $3, 'placed', $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
     RETURNING id, user_id, preview_id, restaurant_id, status,
               subtotal_paise, delivery_fee_paise, tax_paise, other_charges_paise, total_paise,
+              prep_minutes, travel_minutes, eta_minutes,
               cancelled_at, created_at, updated_at
     `,
     [
@@ -63,6 +71,9 @@ export async function insertOrder(
       input.taxPaise,
       input.otherChargesPaise,
       input.totalPaise,
+      input.prepMinutes,
+      input.travelMinutes,
+      input.etaMinutes,
       input.createdAt
     ]
   );
@@ -94,6 +105,7 @@ export async function findOrderById(db: Queryable, orderId: string): Promise<Ord
     `
     SELECT id, user_id, preview_id, restaurant_id, status,
            subtotal_paise, delivery_fee_paise, tax_paise, other_charges_paise, total_paise,
+           prep_minutes, travel_minutes, eta_minutes,
            cancelled_at, created_at, updated_at
     FROM orders
     WHERE id = $1
@@ -108,6 +120,7 @@ export async function listOrdersByUserId(db: Queryable, userId: string): Promise
     `
     SELECT id, user_id, preview_id, restaurant_id, status,
            subtotal_paise, delivery_fee_paise, tax_paise, other_charges_paise, total_paise,
+           prep_minutes, travel_minutes, eta_minutes,
            cancelled_at, created_at, updated_at
     FROM orders
     WHERE user_id = $1
@@ -143,6 +156,7 @@ export async function lockOrderByIdAndUserId(
     `
     SELECT id, user_id, preview_id, restaurant_id, status,
            subtotal_paise, delivery_fee_paise, tax_paise, other_charges_paise, total_paise,
+           prep_minutes, travel_minutes, eta_minutes,
            cancelled_at, created_at, updated_at
     FROM orders
     WHERE id = $1 AND user_id = $2
@@ -165,6 +179,7 @@ export async function cancelOrderIfPlaced(
     WHERE id = $1 AND status = 'placed'
     RETURNING id, user_id, preview_id, restaurant_id, status,
               subtotal_paise, delivery_fee_paise, tax_paise, other_charges_paise, total_paise,
+              prep_minutes, travel_minutes, eta_minutes,
               cancelled_at, created_at, updated_at
     `,
     [orderId, cancelledAt]

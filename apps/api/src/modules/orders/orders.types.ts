@@ -1,6 +1,7 @@
 import type { RestaurantDTO } from '../catalog/catalog.types.js';
 
-export type OrderStatus = 'placed' | 'cancelled' | 'delivered';
+export type StoredOrderStatus = 'placed' | 'cancelled' | 'delivered';
+export type OrderStatus = StoredOrderStatus | 'preparing' | 'out_for_delivery';
 
 export interface OrderItemDTO {
   id: string;
@@ -30,6 +31,9 @@ export interface OrderDTO {
   other_charges_inr: number;
   total_paise: number;
   total_inr: number;
+  prep_minutes: number | null;
+  travel_minutes: number | null;
+  eta_minutes: number | null;
   cancelled_at: string | null;
   created_at: string;
   updated_at: string;

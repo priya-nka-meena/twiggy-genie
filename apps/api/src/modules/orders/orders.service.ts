@@ -1,6 +1,9 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/pool.js';
-import { findRestaurantRowById, deleteAllCartItems, lockCartByUserId, findCartItemsWithDishes, updateCartRestaurantAndBumpVersion } from '../cart/cart.repo.js';
+import { resolveCityCenter, type Coordinates } from '../../config/cityCenters.js';
+import { listAddressesByUserId } from '../addresses/addresses.repo.js';
+import { findRestaurantRowById, deleteAllCartItems, lockCartByUserId, findCartItemsWithDishes, updateCartRestaurantAndBumpVersion, type CartItemWithDishRow } from '../cart/cart.repo.js';
+import { calculateDeliveryEta } from '../catalog/geo.js';
 import { paiseToInrDisplay, toRestaurantDTO } from '../catalog/catalog.service.js';
 import type { RestaurantRow } from '../catalog/catalog.types.js';
 import { evaluateCheckoutCart } from '../checkout/checkout.service.js';
@@ -18,7 +21,8 @@ import {
   type OrderItemRow,
   type OrderRow
 } from './orders.repo.js';
-import type { OrderDTO, OrderItemDTO, OrderStatus } from './orders.types.js';
+import type { OrderDTO, OrderItemDTO } from './orders.types.js';
+import { deriveOrderStatus } from './orderStatus.js';
 
 export class OrderError extends Error {
   constructor(
@@ -66,7 +70,7 @@ function buildOrderDTO(
   return {
     id: order.id,
     preview_id: order.preview_id,
-    status: order.status,
+    status: deriveOrderStatus(order, now),
     restaurant: restaurantRow ? toRestaurantDTO(restaurantRow, now) : null,
     items: itemDtos,
     item_count: itemCount,
@@ -80,6 +84,9 @@ function buildOrderDTO(
     other_charges_inr: paiseToInrDisplay(order.other_charges_paise),
     total_paise: order.total_paise,
     total_inr: paiseToInrDisplay(order.total_paise),
+    prep_minutes: order.prep_minutes,
+    travel_minutes: order.travel_minutes,
+    eta_minutes: order.eta_minutes,
     cancelled_at: order.cancelled_at ? order.cancelled_at.toISOString() : null,
     created_at: order.created_at.toISOString(),
     updated_at: order.updated_at.toISOString()
@@ -107,6 +114,45 @@ function assertNoOrderViolations(violations: GuardrailViolation[]): void {
       violations
     );
   }
+}
+
+async function resolveOrderDestinationCoordinates(
+  client: PoolClient,
+  userId: string,
+  restaurantRow: RestaurantRow,
+  profile: { default_city: string | null } | null
+): Promise<Coordinates> {
+  const addresses = await listAddressesByUserId(client, userId);
+  const address = addresses.find((a) => a.is_default) ?? addresses[0];
+  if (address) {
+    return { lat: address.lat, lng: address.lng };
+  }
+
+  const city = profile?.default_city ?? restaurantRow.city;
+  const center = city ? resolveCityCenter(city) : null;
+  if (center) {
+    return center;
+  }
+
+  return { lat: restaurantRow.lat, lng: restaurantRow.lng };
+}
+
+function computeOrderTiming(
+  items: CartItemWithDishRow[],
+  restaurantRow: RestaurantRow,
+  destinationCoords: Coordinates
+): { prepMinutes: number; travelMinutes: number; etaMinutes: number } {
+  const prepMinutes = items.reduce((max, item) => Math.max(max, item.prep_minutes), 0);
+  const eta = calculateDeliveryEta(
+    prepMinutes,
+    { lat: restaurantRow.lat, lng: restaurantRow.lng },
+    destinationCoords
+  );
+  return {
+    prepMinutes,
+    travelMinutes: eta.travel_minutes,
+    etaMinutes: eta.eta_minutes
+  };
 }
 
 export async function placeOrder(
@@ -184,6 +230,14 @@ export async function placeOrder(
     });
     assertNoOrderViolations(budgetViolations);
 
+    const destinationCoords = await resolveOrderDestinationCoordinates(
+      client,
+      userId,
+      restaurantRow,
+      evaluation.profile
+    );
+    const timing = computeOrderTiming(items, restaurantRow, destinationCoords);
+
     const order = await insertOrder(client, {
       userId,
       previewId: preview.id,
@@ -193,6 +247,9 @@ export async function placeOrder(
       taxPaise: totals.tax_paise,
       otherChargesPaise: totals.other_charges_paise,
       totalPaise: totals.total_paise,
+      prepMinutes: timing.prepMinutes,
+      travelMinutes: timing.travelMinutes,
+      etaMinutes: timing.etaMinutes,
       createdAt: effectiveNow
     });
 
@@ -251,11 +308,12 @@ export async function cancelUserOrder(
     if (!order) {
       throw new OrderError(404, 'ORDER_NOT_FOUND', 'Order not found');
     }
-    if (order.status !== 'placed') {
+    const derivedStatus = deriveOrderStatus(order, effectiveNow);
+    if (derivedStatus === 'delivered' || derivedStatus === 'cancelled') {
       throw new OrderError(
         409,
         'ORDER_NOT_CANCELLABLE',
-        `Order cannot be cancelled from status '${order.status}'`
+        `Order cannot be cancelled from status '${derivedStatus}'`
       );
     }
 
