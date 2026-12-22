@@ -1,0 +1,33 @@
+from typing import Any
+
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.mcpserver.exceptions import ToolError
+
+from twiggy_mcp.api_client import CommerceApiClient, CommerceApiError
+
+
+def require_access_token() -> str:
+    token = get_access_token()
+    if token is None or not token.token:
+        raise ToolError("Authentication required: missing bearer token")
+    return token.token
+
+
+def tool_error(exc: CommerceApiError) -> ToolError:
+    if exc.status_code is not None:
+        code = exc.code or f"HTTP_{exc.status_code}"
+        return ToolError(f"{code}: {exc.message}")
+    return ToolError(f"{exc.code or 'API_ERROR'}: {exc.message}")
+
+
+async def post_json(
+    client: CommerceApiClient,
+    path: str,
+    *,
+    access_token: str,
+    json: Any | None = None,
+) -> Any:
+    try:
+        return await client.post(path, access_token=access_token, json=json)
+    except CommerceApiError as exc:
+        raise tool_error(exc) from exc

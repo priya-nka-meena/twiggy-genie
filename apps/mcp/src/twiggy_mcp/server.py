@@ -10,7 +10,7 @@ import uvicorn
 from twiggy_mcp.api_client import CommerceApiClient
 from twiggy_mcp.auth import CommerceTokenVerifier
 from twiggy_mcp.config import load_settings
-from twiggy_mcp.tools import register_read_tools
+from twiggy_mcp.tools import register_read_tools, register_write_tools
 
 settings = load_settings()
 api_client = CommerceApiClient(
@@ -41,6 +41,7 @@ mcp = MCPServer(
 )
 
 register_read_tools(mcp, api_client)
+register_write_tools(mcp, api_client)
 
 
 @mcp.custom_route("/health", methods=["GET"])
