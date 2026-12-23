@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import inspect
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from google import genai
+from google.genai import types
+
+from .config import AgentSettings
+from .gemini_schema import ALLOWED_TOOLS, GeminiSchemaError, build_function_declarations
+from .mcp_client import McpClientError, McpToolClient
+
+
+_ALLOWED_TOOL_NAMES = frozenset(ALLOWED_TOOLS)
+_PLACE_ORDER_TOOL = "place_order"
+
+_SYSTEM_INSTRUCTION = (
+    "You are Twiggy Genie, a food-ordering assistant. Use only the commerce tools provided. "
+    "Never invent tools or call tools that were not provided. Order placement requires explicit "
+    "user confirmation through the trusted approval flow; if that flow is unavailable, explain "
+    "that confirmation is required instead of placing an order."
+)
+
+_MCP_VALIDATION_CODES = {
+    "INVALID_ARGUMENTS",
+    "UNKNOWN_TOOL",
+    "INVALID_SCHEMA",
+    "NOT_CONNECTED",
+    "AUTH_REQUIRED",
+    "CONFIG_ERROR",
+}
+
+
+class AgentError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(f"{code}: {message}")
+
+
+@dataclass(frozen=True)
+class AgentTurnResult:
+    text: str
+    tool_calls: list[dict[str, Any]]
+    turns_used: int
+    limit_exceeded: bool
+
+
+McpClientFactory = Callable[[str], Any]
+
+
+class GeminiAgent:
+    """Manual Gemini function-calling loop backed by the authenticated MCP client."""
+
+    def __init__(
+        self,
+        settings: AgentSettings,
+        *,
+        genai_client: Any | None = None,
+        mcp_client_factory: McpClientFactory | None = None,
+    ) -> None:
+        self._settings = settings
+        if genai_client is None:
+            if not settings.gemini_api_key:
+                raise AgentError("CONFIG_ERROR", "GEMINI_API_KEY is required")
+            self._genai_client = genai.Client(api_key=settings.gemini_api_key)
+        else:
+            self._genai_client = genai_client
+        if not settings.gemini_model:
+            raise AgentError("CONFIG_ERROR", "GEMINI_MODEL is required")
+        self._mcp_client_factory = mcp_client_factory or self._default_mcp_client_factory(settings)
+
+    @staticmethod
+    def _default_mcp_client_factory(settings: AgentSettings) -> McpClientFactory:
+        def factory(access_token: str) -> McpToolClient:
+            return McpToolClient(
+                settings.mcp_server_url,
+                access_token,
+                connect_timeout_seconds=settings.mcp_connect_timeout_seconds,
+                read_timeout_seconds=settings.mcp_read_timeout_seconds,
+            )
+
+        return factory
+
+    async def run(
+        self,
+        user_message: str,
+        access_token: str,
+        *,
+        history: list[Any] | None = None,
+    ) -> AgentTurnResult:
+        if not isinstance(user_message, str) or not user_message.strip():
+            raise AgentError("INVALID_ARGUMENTS", "user_message must be a non-empty string")
+        if not access_token or not access_token.strip():
+            raise AgentError("AUTH_REQUIRED", "A user bearer token is required")
+
+        contents = self._initial_contents(user_message, history)
+        tool_calls: list[dict[str, Any]] = []
+        turns_used = 0
+        mcp_attempts = 0
+        last_text = ""
+        limit_exceeded = False
+
+        async with self._mcp_client_factory(access_token) as mcp:
+            try:
+                tools = await mcp.list_tools()
+            except McpClientError as exc:
+                raise AgentError(exc.code, exc.message) from exc
+            declarations = self._build_declarations(tools)
+            tool = types.Tool(function_declarations=declarations)
+            config = types.GenerateContentConfig(
+                tools=[tool],
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                system_instruction=_SYSTEM_INSTRUCTION,
+            )
+
+            while turns_used < self._settings.max_model_turns:
+                response = await self._generate(contents, config)
+                turns_used += 1
+
+                candidate_content = self._candidate_content(response)
+                if candidate_content is not None:
+                    contents.append(candidate_content)
+                    text = self._content_text(candidate_content)
+                    if text:
+                        last_text = text
+
+                calls = self._extract_function_calls(response)
+                if not calls:
+                    return AgentTurnResult(
+                        text=last_text or self._response_text(response),
+                        tool_calls=tool_calls,
+                        turns_used=turns_used,
+                        limit_exceeded=False,
+                    )
+
+                response_parts: list[types.Part] = []
+                for index, call in enumerate(calls):
+                    name = getattr(call, "name", None)
+                    display_name = name if isinstance(name, str) and name else "unknown"
+
+                    if index >= self._settings.max_function_calls_per_turn:
+                        payload = {
+                            "error": "FUNCTION_CALL_LIMIT",
+                            "message": "Per-turn function call limit exceeded",
+                        }
+                        status = "rejected"
+                        attempted = False
+                    elif mcp_attempts >= self._settings.max_tool_calls:
+                        payload = {
+                            "error": "TOOL_CALL_LIMIT",
+                            "message": "Tool call limit exceeded",
+                        }
+                        status = "rejected"
+                        attempted = False
+                    else:
+                        payload, attempted, status = await self._execute_tool_call(mcp, call)
+                        if attempted:
+                            mcp_attempts += 1
+
+                    tool_calls.append({"name": display_name, "status": status})
+                    response_parts.append(
+                        types.Part.from_function_response(name=display_name, response=payload)
+                    )
+
+                contents.append(types.Content(role="user", parts=response_parts))
+
+        limit_exceeded = True
+        return AgentTurnResult(
+            text=last_text or "I couldn't complete that within the allowed number of steps.",
+            tool_calls=tool_calls,
+            turns_used=turns_used,
+            limit_exceeded=limit_exceeded,
+        )
+
+    def _build_declarations(self, tools: list[Any]) -> list[types.FunctionDeclaration]:
+        try:
+            declarations = build_function_declarations(tools)
+        except GeminiSchemaError as exc:
+            raise AgentError("TOOL_SCHEMA_ERROR", str(exc)) from exc
+        return [types.FunctionDeclaration(**decl) for decl in declarations]
+
+    async def _generate(self, contents: list[Any], config: types.GenerateContentConfig) -> Any:
+        try:
+            aio_models = getattr(getattr(self._genai_client, "aio", None), "models", None)
+            models = aio_models or getattr(self._genai_client, "models", None)
+            if models is None:
+                raise AgentError("CONFIG_ERROR", "Gemini client does not expose models.generate_content")
+            result = models.generate_content(
+                model=self._settings.gemini_model,
+                contents=contents,
+                config=config,
+            )
+            if inspect.isawaitable(result):
+                result = await result
+            return result
+        except AgentError:
+            raise
+        except genai.errors.APIError as exc:
+            code = getattr(exc, "code", None)
+            status = getattr(exc, "status", "") or ""
+            agent_code = "GEMINI_RATE_LIMIT" if code == 429 else "GEMINI_API_ERROR"
+            raise AgentError(agent_code, f"Gemini API error {code} {status}".strip()) from exc
+        except Exception as exc:
+            raise AgentError("GEMINI_ERROR", f"Gemini request failed: {type(exc).__name__}") from exc
+
+    async def _execute_tool_call(self, mcp: Any, call: Any) -> tuple[dict[str, Any], bool, str]:
+        name = getattr(call, "name", None)
+        if not isinstance(name, str) or not name.strip():
+            return (
+                {"error": "INVALID_ARGUMENTS", "message": "Function call is missing a name"},
+                False,
+                "rejected",
+            )
+        name = name.strip()
+
+        if name == _PLACE_ORDER_TOOL:
+            return (
+                {
+                    "error": "ORDER_CONFIRMATION_REQUIRED",
+                    "message": "Order placement requires trusted user approval, which is not available yet.",
+                },
+                False,
+                "blocked",
+            )
+
+        if name not in _ALLOWED_TOOL_NAMES:
+            return (
+                {"error": "UNKNOWN_TOOL", "message": f"Tool '{name}' is not allowed"},
+                False,
+                "rejected",
+            )
+
+        raw_args = getattr(call, "args", None)
+        if raw_args is None:
+            args: dict[str, Any] = {}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            return (
+                {"error": "INVALID_ARGUMENTS", "message": "Function call arguments must be an object"},
+                False,
+                "rejected",
+            )
+
+        try:
+            result = await mcp.call_tool(name, args)
+        except McpClientError as exc:
+            attempted = exc.code not in _MCP_VALIDATION_CODES
+            status = "error" if attempted else "rejected"
+            return {"error": exc.code, "message": exc.message}, attempted, status
+
+        if result.is_error:
+            return self._tool_error_payload(result), True, "error"
+        return self._tool_result_payload(result), True, "ok"
+
+    @staticmethod
+    def _tool_result_payload(result: Any) -> dict[str, Any]:
+        structured = getattr(result, "structured", None)
+        if structured is not None:
+            return structured if isinstance(structured, dict) else {"result": structured}
+        text = GeminiAgent._mcp_content_text(getattr(result, "content", None))
+        if text:
+            return {"result": text}
+        return {"result": getattr(result, "content", [])}
+
+    @staticmethod
+    def _tool_error_payload(result: Any) -> dict[str, Any]:
+        text = GeminiAgent._mcp_content_text(getattr(result, "content", None))
+        return {"error": "TOOL_ERROR", "message": text or "Tool returned an error"}
+
+    @staticmethod
+    def _mcp_content_text(content: Any) -> str:
+        texts: list[str] = []
+        for item in content or []:
+            if isinstance(item, dict):
+                text = item.get("text")
+            else:
+                text = getattr(item, "text", None)
+            if isinstance(text, str) and text:
+                texts.append(text)
+        return "\n".join(texts)
+
+    @staticmethod
+    def _initial_contents(user_message: str, history: list[Any] | None) -> list[Any]:
+        contents = list(history) if history else []
+        contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
+        return contents
+
+    @staticmethod
+    def _candidate_content(response: Any) -> Any | None:
+        candidates = getattr(response, "candidates", None) or []
+        if not candidates:
+            return None
+        first = candidates[0]
+        if isinstance(first, dict):
+            return first.get("content")
+        return getattr(first, "content", None)
+
+    @staticmethod
+    def _extract_function_calls(response: Any) -> list[Any]:
+        calls = getattr(response, "function_calls", None)
+        if calls:
+            return list(calls)
+        extracted: list[Any] = []
+        for candidate in getattr(response, "candidates", None) or []:
+            content = candidate.get("content") if isinstance(candidate, dict) else getattr(candidate, "content", None)
+            parts = content.get("parts") if isinstance(content, dict) else getattr(content, "parts", None)
+            for part in parts or []:
+                function_call = part.get("function_call") if isinstance(part, dict) else getattr(part, "function_call", None)
+                if function_call is not None:
+                    extracted.append(function_call)
+        return extracted
+
+    @staticmethod
+    def _content_text(content: Any) -> str:
+        parts = content.get("parts") if isinstance(content, dict) else getattr(content, "parts", None)
+        texts: list[str] = []
+        for part in parts or []:
+            text = part.get("text") if isinstance(part, dict) else getattr(part, "text", None)
+            if isinstance(text, str) and text:
+                texts.append(text)
+        return "\n".join(texts)
+
+    @staticmethod
+    def _response_text(response: Any) -> str:
+        content = GeminiAgent._candidate_content(response)
+        text = GeminiAgent._content_text(content) if content is not None else ""
+        if text:
+            return text
+        response_text = getattr(response, "text", None)
+        return response_text if isinstance(response_text, str) else ""
