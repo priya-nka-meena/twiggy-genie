@@ -121,10 +121,14 @@ describe.skipIf(!testDbUrl)('Task 6 timestamp-derived order status', () => {
 
   async function placeNewOrder(token: string): Promise<OrderStatusResponse> {
     const previewId = await createPreview(token);
+    const approvalRes = await request(app)
+      .post(`/api/checkout/previews/${previewId}/approve`)
+      .set(auth(token));
+    expect(approvalRes.status).toBe(201);
     const res = await request(app)
       .post('/api/orders')
       .set(auth(token))
-      .send({ preview_id: previewId, confirm: true });
+      .send({ preview_id: previewId, approval_id: approvalRes.body.approval.id, confirm: true });
     expect(res.status).toBe(201);
     return res.body.order as OrderStatusResponse;
   }

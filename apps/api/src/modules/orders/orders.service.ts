@@ -7,7 +7,12 @@ import { calculateDeliveryEta } from '../catalog/geo.js';
 import { paiseToInrDisplay, toRestaurantDTO } from '../catalog/catalog.service.js';
 import type { RestaurantRow } from '../catalog/catalog.types.js';
 import { evaluateCheckoutCart } from '../checkout/checkout.service.js';
-import { lockCheckoutPreviewById, markCheckoutPreviewUsed } from '../checkout/checkout.repo.js';
+import {
+  lockCheckoutPreviewById,
+  lockOrderApprovalById,
+  markCheckoutPreviewUsed,
+  markOrderApprovalUsed
+} from '../checkout/checkout.repo.js';
 import { calculateCheckoutTotalsPaise } from '../checkout/pricing.js';
 import { validateBudgetPaise, type GuardrailViolation } from '../guardrails/index.js';
 import {
@@ -158,7 +163,7 @@ function computeOrderTiming(
 export async function placeOrder(
   pool: Pool,
   userId: string,
-  input: { preview_id: string; confirm: true },
+  input: { preview_id: string; approval_id: string; confirm: true },
   now: NowInput = () => new Date()
 ): Promise<OrderDTO> {
   if (input.confirm !== true) {
@@ -184,6 +189,25 @@ export async function placeOrder(
     }
     if (cart.version !== preview.cart_version || cart.restaurant_id !== preview.restaurant_id) {
       throw new OrderError(409, 'PREVIEW_STALE', 'Cart changed after checkout preview was created');
+    }
+
+    const approval = await lockOrderApprovalById(client, input.approval_id);
+    if (!approval || approval.user_id !== userId) {
+      throw new OrderError(404, 'APPROVAL_NOT_FOUND', 'Order approval not found');
+    }
+    if (
+      approval.preview_id !== preview.id ||
+      approval.cart_id !== preview.cart_id ||
+      approval.cart_version !== preview.cart_version ||
+      approval.total_paise !== preview.total_paise
+    ) {
+      throw new OrderError(409, 'APPROVAL_MISMATCH', 'Order approval does not match this checkout preview');
+    }
+    if (approval.used_at !== null) {
+      throw new OrderError(409, 'APPROVAL_ALREADY_USED', 'Order approval has already been used');
+    }
+    if (approval.expires_at.getTime() <= effectiveNow.getTime()) {
+      throw new OrderError(409, 'APPROVAL_EXPIRED', 'Order approval has expired');
     }
 
     const items = await findCartItemsWithDishes(client, cart.id);
@@ -237,6 +261,11 @@ export async function placeOrder(
       evaluation.profile
     );
     const timing = computeOrderTiming(items, restaurantRow, destinationCoords);
+
+    const approvalUsed = await markOrderApprovalUsed(client, approval.id, effectiveNow);
+    if (!approvalUsed) {
+      throw new OrderError(409, 'APPROVAL_ALREADY_USED', 'Order approval has already been used');
+    }
 
     const order = await insertOrder(client, {
       userId,

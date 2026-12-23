@@ -19,6 +19,7 @@ from twiggy_mcp.tools import register_read_tools, register_write_tools
 PREVIEW_ID = "223e4567-e89b-42d3-a456-426614174000"
 ORDER_ID = "323e4567-e89b-42d3-a456-426614174000"
 CART_ITEM_ID = "423e4567-e89b-42d3-a456-426614174000"
+APPROVAL_ID = "523e4567-e89b-42d3-a456-426614174000"
 
 
 def make_access_token(token: str = "test-token", subject: str = "user-1") -> AccessToken:
@@ -370,25 +371,29 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
             await self.tool("preview_order").fn()
         self.assertIn("GUARDRAIL_VIOLATION", str(ctx.exception))
 
-    async def test_place_order_schema_requires_preview_and_explicit_true(self):
+    async def test_place_order_schema_requires_preview_approval_and_explicit_true(self):
         tool = self.tool("place_order")
         with self.assertRaises(ValidationError):
             tool.fn_metadata.validate_arguments({})
         with self.assertRaises(ValidationError):
             tool.fn_metadata.validate_arguments({"preview_id": PREVIEW_ID})
         with self.assertRaises(ValidationError):
-            tool.fn_metadata.validate_arguments({"preview_id": PREVIEW_ID, "confirm": False})
+            tool.fn_metadata.validate_arguments({"preview_id": PREVIEW_ID, "confirm": True})
         with self.assertRaises(ValidationError):
-            tool.fn_metadata.validate_arguments({"preview_id": "bad", "confirm": True})
+            tool.fn_metadata.validate_arguments({"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "confirm": False})
+        with self.assertRaises(ValidationError):
+            tool.fn_metadata.validate_arguments({"preview_id": "bad", "approval_id": APPROVAL_ID, "confirm": True})
+        with self.assertRaises(ValidationError):
+            tool.fn_metadata.validate_arguments({"preview_id": PREVIEW_ID, "approval_id": "bad", "confirm": True})
         props = tool.fn_metadata.arg_model.model_json_schema(by_alias=True)["properties"]
-        self.assertEqual(set(props), {"preview_id", "confirm"})
+        self.assertEqual(set(props), {"preview_id", "approval_id", "confirm"})
         for forbidden in ("user_id", "subtotal", "total", "delivery_fee", "tax", "status", "price"):
             self.assertNotIn(forbidden, props)
 
     async def test_place_order_rejects_non_true_confirmation_at_runtime(self):
         self.set_auth()
         with self.assertRaises(ToolError) as ctx:
-            await self.tool("place_order").fn(preview_id=PREVIEW_ID, confirm=False)
+            await self.tool("place_order").fn(preview_id=PREVIEW_ID, approval_id=APPROVAL_ID, confirm=False)
         self.assertIn("confirm must be explicitly true", str(ctx.exception))
         self.assertEqual(len(self.requests), 0)
 
@@ -402,13 +407,16 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
         self.handler = handler
         self.set_auth("place-token", "user-5")
 
-        result = await self.tool("place_order").fn(preview_id=PREVIEW_ID, confirm=True)
+        result = await self.tool("place_order").fn(preview_id=PREVIEW_ID, approval_id=APPROVAL_ID, confirm=True)
         self.assertEqual(result, {"order": order})
         request = self.requests[0]
         self.assertEqual(request.method, "POST")
         self.assertEqual(request.url.path, "/api/orders")
         self.assertEqual(request.headers["authorization"], "Bearer place-token")
-        self.assertEqual(json.loads(request.content), {"preview_id": PREVIEW_ID, "confirm": True})
+        self.assertEqual(
+            json.loads(request.content),
+            {"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "confirm": True},
+        )
 
     async def test_place_order_preview_errors(self):
         cases = [
@@ -426,7 +434,7 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
                 self.handler = handler
                 self.set_auth()
                 with self.assertRaises(ToolError) as ctx:
-                    await self.tool("place_order").fn(preview_id=PREVIEW_ID, confirm=True)
+                    await self.tool("place_order").fn(preview_id=PREVIEW_ID, approval_id=APPROVAL_ID, confirm=True)
                 self.assertIn(code, str(ctx.exception))
                 self.assertIn(message, str(ctx.exception))
 
@@ -438,7 +446,7 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
         self.handler = handler
         self.set_auth()
         with self.assertRaises(ToolError) as ctx:
-            await self.tool("place_order").fn(preview_id=PREVIEW_ID, confirm=True)
+            await self.tool("place_order").fn(preview_id=PREVIEW_ID, approval_id=APPROVAL_ID, confirm=True)
         self.assertIn("TIMEOUT", str(ctx.exception))
         self.assertEqual(len(self.requests), 1)
 
@@ -489,7 +497,7 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
             ("remove_cart_item", {"cart_item_id": CART_ITEM_ID}),
             ("clear_cart", {}),
             ("preview_order", {}),
-            ("place_order", {"preview_id": PREVIEW_ID, "confirm": True}),
+            ("place_order", {"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "confirm": True}),
             ("cancel_order", {"order_id": ORDER_ID}),
         ]
         for name, args in cases:

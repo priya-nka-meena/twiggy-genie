@@ -6,7 +6,7 @@ from google import genai
 from google.genai import types
 
 from twiggy_agent.config import AgentSettings
-from twiggy_agent.gemini_agent import AgentError, GeminiAgent
+from twiggy_agent.gemini_agent import AgentError, GeminiAgent, TrustedOrderApproval
 from twiggy_agent.gemini_schema import ALLOWED_TOOLS
 from twiggy_agent.mcp_client import McpClientError, ToolCallResult, ToolInfo
 
@@ -353,6 +353,92 @@ def test_place_order_blocked_without_trusted_approval():
     assert result.tool_calls == [{"name": "place_order", "status": "blocked"}]
     payloads = _function_response_payloads(genai_client.calls[1]["contents"])
     assert payloads and payloads[-1]["error"] == "ORDER_CONFIRMATION_REQUIRED"
+
+
+def test_place_order_blocked_when_model_supplies_approval_without_trusted_context():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [
+        _call_response(
+            _fc(
+                "place_order",
+                {
+                    "preview_id": "223e4567-e89b-42d3-a456-426614174000",
+                    "approval_id": "523e4567-e89b-42d3-a456-426614174000",
+                    "confirm": True,
+                },
+            )
+        ),
+        _text_response("Please use the approval button."),
+    ]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("place the order", "token-abc"))
+
+    assert result.tool_calls == [{"name": "place_order", "status": "blocked"}]
+    assert mcp.calls == []
+
+
+def test_place_order_uses_trusted_approval_and_ignores_model_approval():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [
+        _call_response(
+            _fc(
+                "place_order",
+                {
+                    "preview_id": "223e4567-e89b-42d3-a456-426614174000",
+                    "approval_id": "model-made-approval",
+                    "confirm": True,
+                    "user_id": "attacker",
+                },
+            )
+        ),
+        _text_response("Order placed."),
+    ]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+    approval = TrustedOrderApproval(
+        approval_id="523e4567-e89b-42d3-a456-426614174000",
+        preview_id="223e4567-e89b-42d3-a456-426614174000",
+    )
+
+    result = _run(agent.run("place the order", "token-abc", order_approval=approval))
+
+    assert result.text == "Order placed."
+    assert result.tool_calls == [{"name": "place_order", "status": "ok"}]
+    assert mcp.calls == [
+        {
+            "name": "place_order",
+            "arguments": {
+                "preview_id": "223e4567-e89b-42d3-a456-426614174000",
+                "approval_id": "523e4567-e89b-42d3-a456-426614174000",
+                "confirm": True,
+            },
+        }
+    ]
+    assert "model-made-approval" not in str(mcp.calls)
+    assert "attacker" not in str(mcp.calls)
+
+
+def test_place_order_rejects_preview_mismatch_with_trusted_approval():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [
+        _call_response(_fc("place_order", {"preview_id": "other-preview", "confirm": True})),
+        _text_response("I can't place that order."),
+    ]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+    approval = TrustedOrderApproval(
+        approval_id="523e4567-e89b-42d3-a456-426614174000",
+        preview_id="223e4567-e89b-42d3-a456-426614174000",
+    )
+
+    result = _run(agent.run("place the order", "token-abc", order_approval=approval))
+
+    assert result.tool_calls == [{"name": "place_order", "status": "rejected"}]
+    assert mcp.calls == []
+    payloads = _function_response_payloads(genai_client.calls[1]["contents"])
+    assert payloads and payloads[-1]["error"] == "ORDER_APPROVAL_MISMATCH"
 
 
 def test_bearer_token_not_sent_to_gemini():

@@ -49,6 +49,12 @@ class AgentTurnResult:
     contents: list[dict[str, Any]]
 
 
+@dataclass(frozen=True)
+class TrustedOrderApproval:
+    approval_id: str
+    preview_id: str
+
+
 McpClientFactory = Callable[[str], Any]
 
 
@@ -91,11 +97,19 @@ class GeminiAgent:
         access_token: str,
         *,
         history: list[Any] | None = None,
+        order_approval: TrustedOrderApproval | None = None,
     ) -> AgentTurnResult:
         if not isinstance(user_message, str) or not user_message.strip():
             raise AgentError("INVALID_ARGUMENTS", "user_message must be a non-empty string")
         if not access_token or not access_token.strip():
             raise AgentError("AUTH_REQUIRED", "A user bearer token is required")
+        if order_approval is not None and (
+            not isinstance(order_approval.approval_id, str)
+            or not order_approval.approval_id.strip()
+            or not isinstance(order_approval.preview_id, str)
+            or not order_approval.preview_id.strip()
+        ):
+            raise AgentError("INVALID_ARGUMENTS", "order_approval must include approval_id and preview_id")
 
         contents, user_content = self._initial_contents(user_message, history)
         new_contents: list[Any] = [user_content]
@@ -160,7 +174,7 @@ class GeminiAgent:
                         status = "rejected"
                         attempted = False
                     else:
-                        payload, attempted, status = await self._execute_tool_call(mcp, call)
+                        payload, attempted, status = await self._execute_tool_call(mcp, call, order_approval)
                         if attempted:
                             mcp_attempts += 1
 
@@ -213,7 +227,12 @@ class GeminiAgent:
         except Exception as exc:
             raise AgentError("GEMINI_ERROR", f"Gemini request failed: {type(exc).__name__}") from exc
 
-    async def _execute_tool_call(self, mcp: Any, call: Any) -> tuple[dict[str, Any], bool, str]:
+    async def _execute_tool_call(
+        self,
+        mcp: Any,
+        call: Any,
+        order_approval: TrustedOrderApproval | None,
+    ) -> tuple[dict[str, Any], bool, str]:
         name = getattr(call, "name", None)
         if not isinstance(name, str) or not name.strip():
             return (
@@ -222,16 +241,6 @@ class GeminiAgent:
                 "rejected",
             )
         name = name.strip()
-
-        if name == _PLACE_ORDER_TOOL:
-            return (
-                {
-                    "error": "ORDER_CONFIRMATION_REQUIRED",
-                    "message": "Order placement requires trusted user approval, which is not available yet.",
-                },
-                False,
-                "blocked",
-            )
 
         if name not in _ALLOWED_TOOL_NAMES:
             return (
@@ -251,6 +260,32 @@ class GeminiAgent:
                 False,
                 "rejected",
             )
+
+        if name == _PLACE_ORDER_TOOL:
+            if order_approval is None:
+                return (
+                    {
+                        "error": "ORDER_CONFIRMATION_REQUIRED",
+                        "message": "Order placement requires trusted user approval.",
+                    },
+                    False,
+                    "blocked",
+                )
+            preview_id = args.get("preview_id")
+            if not isinstance(preview_id, str) or preview_id.strip() != order_approval.preview_id:
+                return (
+                    {
+                        "error": "ORDER_APPROVAL_MISMATCH",
+                        "message": "Order approval does not match the requested preview.",
+                    },
+                    False,
+                    "rejected",
+                )
+            args = {
+                "preview_id": order_approval.preview_id,
+                "approval_id": order_approval.approval_id,
+                "confirm": True,
+            }
 
         try:
             result = await mcp.call_tool(name, args)

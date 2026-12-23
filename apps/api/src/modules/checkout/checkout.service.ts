@@ -13,8 +13,21 @@ import {
   type GuardrailViolation
 } from '../guardrails/index.js';
 import { calculateCheckoutTotalsPaise } from './pricing.js';
-import { insertCheckoutPreview, type CheckoutPreviewRow } from './checkout.repo.js';
-import { CHECKOUT_PREVIEW_TTL_MINUTES, type CheckoutPreviewDTO } from './checkout.types.js';
+import {
+  findOrderApprovalByPreviewId,
+  insertCheckoutPreview,
+  insertOrderApproval,
+  lockCheckoutPreviewById,
+  supersedeOrderApprovalsForPreview,
+  type CheckoutPreviewRow,
+  type OrderApprovalRow
+} from './checkout.repo.js';
+import {
+  CHECKOUT_PREVIEW_TTL_MINUTES,
+  ORDER_APPROVAL_TTL_MINUTES,
+  type CheckoutPreviewDTO,
+  type OrderApprovalDTO
+} from './checkout.types.js';
 
 export class CheckoutError extends Error {
   constructor(
@@ -208,5 +221,75 @@ export async function createCheckoutPreview(
     });
 
     return buildPreviewDTO(preview, items, restaurantRow, effectiveNow);
+  });
+}
+
+function buildApprovalDTO(approval: OrderApprovalRow): OrderApprovalDTO {
+  return {
+    id: approval.id,
+    preview_id: approval.preview_id,
+    expires_at: approval.expires_at.toISOString()
+  };
+}
+
+export async function createOrderApproval(
+  pool: Pool,
+  userId: string,
+  previewId: string,
+  now: NowInput = () => new Date()
+): Promise<OrderApprovalDTO> {
+  return withTransaction(pool, async (client) => {
+    const effectiveNow = resolveNow(now);
+    const preview = await lockCheckoutPreviewById(client, previewId);
+    if (!preview || preview.user_id !== userId) {
+      throw new CheckoutError(404, 'PREVIEW_NOT_FOUND', 'Checkout preview not found');
+    }
+    if (preview.used_at !== null) {
+      throw new CheckoutError(409, 'PREVIEW_ALREADY_USED', 'Checkout preview has already been used');
+    }
+    if (preview.expires_at.getTime() <= effectiveNow.getTime()) {
+      throw new CheckoutError(409, 'PREVIEW_EXPIRED', 'Checkout preview has expired');
+    }
+
+    const cart = await lockCartByUserId(client, userId);
+    if (
+      !cart ||
+      cart.id !== preview.cart_id ||
+      cart.version !== preview.cart_version ||
+      cart.restaurant_id !== preview.restaurant_id
+    ) {
+      throw new CheckoutError(409, 'PREVIEW_STALE', 'Cart changed after checkout preview was created');
+    }
+
+    const existing = await findOrderApprovalByPreviewId(client, preview.id);
+    if (
+      existing &&
+      existing.user_id === userId &&
+      existing.cart_id === preview.cart_id &&
+      existing.expires_at.getTime() > effectiveNow.getTime() &&
+      existing.cart_version === preview.cart_version &&
+      existing.total_paise === preview.total_paise
+    ) {
+      return buildApprovalDTO(existing);
+    }
+
+    await supersedeOrderApprovalsForPreview(client, preview.id, effectiveNow);
+    const expiresAt = new Date(
+      Math.min(
+        preview.expires_at.getTime(),
+        effectiveNow.getTime() + ORDER_APPROVAL_TTL_MINUTES * 60_000
+      )
+    );
+    const approval = await insertOrderApproval(client, {
+      userId,
+      previewId: preview.id,
+      cartId: preview.cart_id,
+      cartVersion: preview.cart_version,
+      totalPaise: preview.total_paise,
+      expiresAt,
+      createdAt: effectiveNow
+    });
+
+    return buildApprovalDTO(approval);
   });
 }

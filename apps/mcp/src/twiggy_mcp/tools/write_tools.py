@@ -193,8 +193,10 @@ def register_write_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
     @mcp.tool(
         name="place_order",
         description=(
-            "Place an order from a checkout preview. Requires preview_id and "
-            "confirm=true. This creates a real order, marks the preview used, and "
+            "Place an order from a checkout preview. Requires preview_id, a "
+            "single-use approval_id from the trusted approval endpoint, and "
+            "confirm=true. confirm alone is not consent; Express enforces the "
+            "approval. This creates a real order, marks the preview used, and "
             "clears the cart. Never retry automatically after an ambiguous timeout."
         ),
         annotations=DESTRUCTIVE_WRITE_ANNOTATIONS,
@@ -203,6 +205,10 @@ def register_write_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
         preview_id: Annotated[
             str,
             Field(pattern=PREVIEW_ID_PATTERN, description="Checkout preview UUID"),
+        ],
+        approval_id: Annotated[
+            str,
+            Field(pattern=ORDER_ID_PATTERN, description="Single-use order approval UUID from the trusted approval endpoint"),
         ],
         confirm: Annotated[
             Literal[True],
@@ -216,7 +222,7 @@ def register_write_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
             client,
             "/api/orders",
             access_token=token,
-            json={"preview_id": preview_id, "confirm": confirm},
+            json={"preview_id": preview_id, "approval_id": approval_id, "confirm": confirm},
         )
 
     @mcp.tool(

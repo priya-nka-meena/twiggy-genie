@@ -112,16 +112,25 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
     return res.body.preview;
   }
 
+  async function approvePreview(app: ReturnType<typeof createApp>, token: string, previewId: string) {
+    const res = await request(app)
+      .post(`/api/checkout/previews/${previewId}/approve`)
+      .set(auth(token));
+    expect(res.status).toBe(201);
+    return res.body.approval.id as string;
+  }
+
   async function placeOrderReq(
     app: ReturnType<typeof createApp>,
     token: string,
     previewId: string,
+    approvalId: string,
     extra: Record<string, unknown> = {}
   ) {
     return request(app)
       .post('/api/orders')
       .set(auth(token))
-      .send({ preview_id: previewId, confirm: true, ...extra });
+      .send({ preview_id: previewId, approval_id: approvalId, confirm: true, ...extra });
   }
 
   async function getCart(app: ReturnType<typeof createApp>, token: string) {
@@ -139,7 +148,8 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
   ) {
     await addToCart(app, token, dishId, quantity);
     const preview = await createPreview(app, token);
-    const placed = await placeOrderReq(app, token, preview.id);
+    const approvalId = await approvePreview(app, token, preview.id);
+    const placed = await placeOrderReq(app, token, preview.id, approvalId);
     expect(placed.status).toBe(201);
     return placed.body.order;
   }
@@ -158,8 +168,9 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
     await addToCart(app, user.token, dishB, 1);
     const preview = await createPreview(app, user.token);
     expect(preview.cart_version).toBe(cartAfterAdds.version + 1);
+    const approvalId = await approvePreview(app, user.token, preview.id);
 
-    const placed = await placeOrderReq(app, user.token, preview.id);
+    const placed = await placeOrderReq(app, user.token, preview.id, approvalId);
     expect(placed.status).toBe(201);
     const order = placed.body.order;
     expect(order.preview_id).toBe(preview.id);
@@ -218,11 +229,12 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
 
     await addToCart(app, user.token, dishId, 1);
     const preview = await createPreview(app, user.token);
+    const approvalId = await approvePreview(app, user.token, preview.id);
 
-    const first = await placeOrderReq(app, user.token, preview.id);
+    const first = await placeOrderReq(app, user.token, preview.id, approvalId);
     expect(first.status).toBe(201);
 
-    const second = await placeOrderReq(app, user.token, preview.id);
+    const second = await placeOrderReq(app, user.token, preview.id, approvalId);
     expect(second.status).toBe(409);
     expect(second.body.code).toBe('PREVIEW_ALREADY_USED');
 
@@ -232,9 +244,10 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
     const concurrentUser = await createTestUser();
     await addToCart(app, concurrentUser.token, dishId, 1);
     const concurrentPreview = await createPreview(app, concurrentUser.token);
+    const concurrentApprovalId = await approvePreview(app, concurrentUser.token, concurrentPreview.id);
     const [r1, r2] = await Promise.all([
-      placeOrderReq(app, concurrentUser.token, concurrentPreview.id),
-      placeOrderReq(app, concurrentUser.token, concurrentPreview.id)
+      placeOrderReq(app, concurrentUser.token, concurrentPreview.id, concurrentApprovalId),
+      placeOrderReq(app, concurrentUser.token, concurrentPreview.id, concurrentApprovalId)
     ]);
     const statuses = [r1.status, r2.status].sort((a, b) => a - b);
     expect(statuses).toEqual([201, 409]);
@@ -256,8 +269,9 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
     await addToCart(app, userA.token, dishId, 1);
     const preview = await createPreview(app, userA.token);
     const cartBefore = await getCart(app, userA.token);
+    const approvalId = await approvePreview(app, userA.token, preview.id);
 
-    const expired = await placeOrderReq(app, userB.token, preview.id);
+    const expired = await placeOrderReq(app, userB.token, preview.id, approvalId);
     expect(expired.status).toBe(404);
     expect(expired.body.code).toBe('PREVIEW_NOT_FOUND');
 
@@ -266,7 +280,7 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
       new Date(APP_NOW.getTime() + 5 * 60_000)
     ]);
     const expiredApp = createApp(pool, { now: () => new Date(APP_NOW.getTime() + 6 * 60_000) });
-    const expiredPlace = await placeOrderReq(expiredApp, userA.token, preview.id);
+    const expiredPlace = await placeOrderReq(expiredApp, userA.token, preview.id, approvalId);
     expect(expiredPlace.status).toBe(409);
     expect(expiredPlace.body.code).toBe('PREVIEW_EXPIRED');
 
@@ -293,10 +307,11 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
     await addToCart(app, user.token, dishId, 1);
     const preview = await createPreview(app, user.token);
     const cartBefore = await getCart(app, user.token);
+    const approvalId = await approvePreview(app, user.token, preview.id);
 
     await pool.query('UPDATE dishes SET price_paise = price_paise + 100 WHERE id = $1', [dishId]);
 
-    const placed = await placeOrderReq(app, user.token, preview.id);
+    const placed = await placeOrderReq(app, user.token, preview.id, approvalId);
     expect(placed.status).toBe(409);
     expect(placed.body.code).toBe('PREVIEW_STALE');
 
@@ -326,15 +341,17 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
 
     await addToCart(app, profileUser.token, nonJainDish, 1);
     const profilePreview = await createPreview(app, profileUser.token);
+    const profileApprovalId = await approvePreview(app, profileUser.token, profilePreview.id);
     await pool.query(`UPDATE user_profiles SET diet = 'jain' WHERE user_id = $1`, [profileUser.userId]);
-    const profilePlace = await placeOrderReq(app, profileUser.token, profilePreview.id);
+    const profilePlace = await placeOrderReq(app, profileUser.token, profilePreview.id, profileApprovalId);
     expect(profilePlace.status).toBe(422);
     expect(profilePlace.body.code).toBe('GUARDRAIL_VIOLATION');
 
     await addToCart(app, closedUser.token, closedDish, 1);
     const closedPreview = await createPreview(app, closedUser.token);
+    const closedApprovalId = await approvePreview(app, closedUser.token, closedPreview.id);
     await pool.query('UPDATE restaurants SET is_open = false WHERE id = $1', [restaurantId]);
-    const closedPlace = await placeOrderReq(app, closedUser.token, closedPreview.id);
+    const closedPlace = await placeOrderReq(app, closedUser.token, closedPreview.id, closedApprovalId);
     expect(closedPlace.status).toBe(422);
     expect(closedPlace.body.code).toBe('GUARDRAIL_VIOLATION');
 
@@ -423,8 +440,9 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
 
     await addToCart(app, userA.token, dishId, 1);
     const preview = await createPreview(app, userA.token);
+    const approvalId = await approvePreview(app, userA.token, preview.id);
 
-    const placed = await placeOrderReq(app, userA.token, preview.id, {
+    const placed = await placeOrderReq(app, userA.token, preview.id, approvalId, {
       user_id: userB.userId,
       preview_id: preview.id,
       restaurant_id: 'R9999',

@@ -2,6 +2,13 @@ import type { CartItemDTO } from '../cart/cart.types.js';
 import type { RestaurantDTO } from '../catalog/catalog.types.js';
 
 export const CHECKOUT_PREVIEW_TTL_MINUTES = 10;
+export const ORDER_APPROVAL_TTL_MINUTES = 5;
+
+export interface OrderApprovalDTO {
+  id: string;
+  preview_id: string;
+  expires_at: string;
+}
 
 export interface CheckoutPreviewDTO {
   id: string;
