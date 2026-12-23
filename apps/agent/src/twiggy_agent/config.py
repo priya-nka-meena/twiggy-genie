@@ -23,6 +23,10 @@ class AgentSettings:
     api_base_url: str = "http://127.0.0.1:5000"
     api_connect_timeout_seconds: float = 5.0
     api_read_timeout_seconds: float = 30.0
+    agent_internal_secret: str | None = field(default=None, repr=False)
+    agent_host: str = "127.0.0.1"
+    agent_port: int = 8001
+    agent_max_body_bytes: int = 65536
 
 
 def _env_float(name: str, default: float) -> float:
@@ -69,4 +73,8 @@ def load_settings() -> AgentSettings:
         api_base_url=(os.environ.get("API_BASE_URL") or "http://127.0.0.1:5000").strip().rstrip("/"),
         api_connect_timeout_seconds=_env_float("API_CONNECT_TIMEOUT_SECONDS", 5.0),
         api_read_timeout_seconds=_env_float("API_READ_TIMEOUT_SECONDS", 30.0),
+        agent_internal_secret=(os.environ.get("AGENT_INTERNAL_SECRET") or "").strip() or None,
+        agent_host=(os.environ.get("AGENT_HOST") or "127.0.0.1").strip(),
+        agent_port=_env_int("AGENT_PORT", 8001),
+        agent_max_body_bytes=_env_int("AGENT_MAX_BODY_BYTES", 65536),
     )

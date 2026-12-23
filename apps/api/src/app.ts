@@ -1,9 +1,12 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { Pool } from 'pg';
+import { loadEnv } from './config/env.js';
 import { createAddressesRouter } from './modules/addresses/addresses.routes.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createCartRouter } from './modules/cart/cart.routes.js';
 import { createCatalogRouter } from './modules/catalog/catalog.routes.js';
+import { AgentChatClient } from './modules/chat/agentClient.js';
+import { createChatRouter } from './modules/chat/chat.routes.js';
 import { createCheckoutRouter } from './modules/checkout/checkout.routes.js';
 import { createConversationsRouter } from './modules/conversations/conversations.routes.js';
 import { createEvalRouter } from './modules/eval/eval.routes.js';
@@ -13,17 +16,21 @@ import { createHealthRouter } from './routes/health.routes.js';
 
 export interface AppOptions {
   now?: () => Date;
+  agentClient?: AgentChatClient;
 }
 
 export function createApp(pool: Pool, options: AppOptions = {}): Express {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
+  const agentClient = options.agentClient ?? new AgentChatClient(loadEnv());
+
   app.use(createHealthRouter(pool));
   app.use('/api/auth', createAuthRouter(pool));
   app.use('/api/profile', createProfileRouter(pool));
   app.use('/api/addresses', createAddressesRouter(pool));
   app.use('/api/conversations', createConversationsRouter(pool));
+  app.use('/api/chat', createChatRouter(pool, agentClient));
   app.use('/api/cart', createCartRouter(pool, options.now));
   app.use('/api/checkout', createCheckoutRouter(pool, options.now));
   app.use('/api/orders', createOrdersRouter(pool, options.now));

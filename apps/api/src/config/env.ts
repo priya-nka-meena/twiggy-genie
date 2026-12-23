@@ -16,7 +16,10 @@ const envSchema = z.object({
   TEST_DATABASE_URL: z.string().trim().min(1).optional(),
   AUTH_TOKEN_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
   EVAL_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(3600),
-  EVAL_API_SECRET: z.string().trim().min(1).optional()
+  EVAL_API_SECRET: z.string().trim().min(1).optional(),
+  AGENT_SERVICE_URL: z.string().trim().min(1).optional(),
+  AGENT_INTERNAL_SECRET: z.string().trim().min(1).optional(),
+  AGENT_READ_TIMEOUT_SECONDS: z.coerce.number().positive().default(120)
 });
 
 export type AppEnv = z.infer<typeof envSchema>;
