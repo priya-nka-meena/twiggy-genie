@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "twiggy-agent"
+version = "0.1.0"
+description = "Twiggy Genie Gemini agent foundation (MCP client + schema conversion)"
+requires-python = ">=3.10"
+dependencies = [
+  "mcp==2.3.0",
+  "httpx2==2.14.0",
+  "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8,<9",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
