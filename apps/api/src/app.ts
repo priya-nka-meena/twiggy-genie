@@ -5,6 +5,7 @@ import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createCartRouter } from './modules/cart/cart.routes.js';
 import { createCatalogRouter } from './modules/catalog/catalog.routes.js';
 import { createCheckoutRouter } from './modules/checkout/checkout.routes.js';
+import { createConversationsRouter } from './modules/conversations/conversations.routes.js';
 import { createEvalRouter } from './modules/eval/eval.routes.js';
 import { createOrdersRouter } from './modules/orders/orders.routes.js';
 import { createProfileRouter } from './modules/profile/profile.routes.js';
@@ -16,12 +17,13 @@ export interface AppOptions {
 
 export function createApp(pool: Pool, options: AppOptions = {}): Express {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));
 
   app.use(createHealthRouter(pool));
   app.use('/api/auth', createAuthRouter(pool));
   app.use('/api/profile', createProfileRouter(pool));
   app.use('/api/addresses', createAddressesRouter(pool));
+  app.use('/api/conversations', createConversationsRouter(pool));
   app.use('/api/cart', createCartRouter(pool, options.now));
   app.use('/api/checkout', createCheckoutRouter(pool, options.now));
   app.use('/api/orders', createOrdersRouter(pool, options.now));
@@ -29,8 +31,16 @@ export function createApp(pool: Pool, options: AppOptions = {}): Express {
   app.use('/api', createCatalogRouter(pool));
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('Unhandled API error:', err);
-    res.status(500).json({ error: 'Internal server error' });
+    const status =
+      typeof (err as { status?: unknown }).status === 'number'
+        ? ((err as { status: number }).status as number)
+        : 500;
+    if (status >= 500) {
+      console.error('Unhandled API error:', err);
+    }
+    const message =
+      status === 413 ? 'Payload too large' : status >= 500 ? 'Internal server error' : 'Bad request';
+    res.status(status).json({ error: message });
   });
 
   return app;

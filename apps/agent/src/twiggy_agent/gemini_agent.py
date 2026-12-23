@@ -9,6 +9,7 @@ from google.genai import types
 
 from .config import AgentSettings
 from .gemini_schema import ALLOWED_TOOLS, GeminiSchemaError, build_function_declarations
+from .history_codec import contents_to_payloads
 from .mcp_client import McpClientError, McpToolClient
 
 
@@ -45,6 +46,7 @@ class AgentTurnResult:
     tool_calls: list[dict[str, Any]]
     turns_used: int
     limit_exceeded: bool
+    contents: list[dict[str, Any]]
 
 
 McpClientFactory = Callable[[str], Any]
@@ -95,7 +97,8 @@ class GeminiAgent:
         if not access_token or not access_token.strip():
             raise AgentError("AUTH_REQUIRED", "A user bearer token is required")
 
-        contents = self._initial_contents(user_message, history)
+        contents, user_content = self._initial_contents(user_message, history)
+        new_contents: list[Any] = [user_content]
         tool_calls: list[dict[str, Any]] = []
         turns_used = 0
         mcp_attempts = 0
@@ -122,6 +125,7 @@ class GeminiAgent:
                 candidate_content = self._candidate_content(response)
                 if candidate_content is not None:
                     contents.append(candidate_content)
+                    new_contents.append(candidate_content)
                     text = self._content_text(candidate_content)
                     if text:
                         last_text = text
@@ -133,6 +137,7 @@ class GeminiAgent:
                         tool_calls=tool_calls,
                         turns_used=turns_used,
                         limit_exceeded=False,
+                        contents=contents_to_payloads(new_contents),
                     )
 
                 response_parts: list[types.Part] = []
@@ -164,7 +169,9 @@ class GeminiAgent:
                         types.Part.from_function_response(name=display_name, response=payload)
                     )
 
-                contents.append(types.Content(role="user", parts=response_parts))
+                function_response_content = types.Content(role="user", parts=response_parts)
+                contents.append(function_response_content)
+                new_contents.append(function_response_content)
 
         limit_exceeded = True
         return AgentTurnResult(
@@ -172,6 +179,7 @@ class GeminiAgent:
             tool_calls=tool_calls,
             turns_used=turns_used,
             limit_exceeded=limit_exceeded,
+            contents=contents_to_payloads(new_contents),
         )
 
     def _build_declarations(self, tools: list[Any]) -> list[types.FunctionDeclaration]:
@@ -283,10 +291,11 @@ class GeminiAgent:
         return "\n".join(texts)
 
     @staticmethod
-    def _initial_contents(user_message: str, history: list[Any] | None) -> list[Any]:
+    def _initial_contents(user_message: str, history: list[Any] | None) -> tuple[list[Any], Any]:
         contents = list(history) if history else []
-        contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
-        return contents
+        user_content = types.Content(role="user", parts=[types.Part.from_text(text=user_message)])
+        contents.append(user_content)
+        return contents, user_content
 
     @staticmethod
     def _candidate_content(response: Any) -> Any | None:

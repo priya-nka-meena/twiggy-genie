@@ -20,6 +20,9 @@ class AgentSettings:
     max_model_turns: int = 6
     max_tool_calls: int = 8
     max_function_calls_per_turn: int = 2
+    api_base_url: str = "http://127.0.0.1:5000"
+    api_connect_timeout_seconds: float = 5.0
+    api_read_timeout_seconds: float = 30.0
 
 
 def _env_float(name: str, default: float) -> float:
@@ -63,4 +66,7 @@ def load_settings() -> AgentSettings:
         max_model_turns=max_model_turns,
         max_tool_calls=max_tool_calls,
         max_function_calls_per_turn=max_function_calls_per_turn,
+        api_base_url=(os.environ.get("API_BASE_URL") or "http://127.0.0.1:5000").strip().rstrip("/"),
+        api_connect_timeout_seconds=_env_float("API_CONNECT_TIMEOUT_SECONDS", 5.0),
+        api_read_timeout_seconds=_env_float("API_READ_TIMEOUT_SECONDS", 30.0),
     )

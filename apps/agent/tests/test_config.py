@@ -13,6 +13,9 @@ def test_load_settings_defaults(monkeypatch):
         "MAX_MODEL_TURNS",
         "MAX_TOOL_CALLS",
         "MAX_FUNCTION_CALLS_PER_TURN",
+        "API_BASE_URL",
+        "API_CONNECT_TIMEOUT_SECONDS",
+        "API_READ_TIMEOUT_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
     settings = load_settings()
@@ -24,6 +27,9 @@ def test_load_settings_defaults(monkeypatch):
     assert settings.max_model_turns == 6
     assert settings.max_tool_calls == 8
     assert settings.max_function_calls_per_turn == 2
+    assert settings.api_base_url == "http://127.0.0.1:5000"
+    assert settings.api_connect_timeout_seconds == 5.0
+    assert settings.api_read_timeout_seconds == 30.0
 
 
 def test_load_settings_env_override(monkeypatch):
@@ -61,6 +67,16 @@ def test_load_settings_gemini_and_limits_override(monkeypatch):
     assert settings.max_model_turns == 3
     assert settings.max_tool_calls == 5
     assert settings.max_function_calls_per_turn == 2
+
+
+def test_load_settings_api_override(monkeypatch):
+    monkeypatch.setenv("API_BASE_URL", "http://api.test/")
+    monkeypatch.setenv("API_CONNECT_TIMEOUT_SECONDS", "2.5")
+    monkeypatch.setenv("API_READ_TIMEOUT_SECONDS", "12")
+    settings = load_settings()
+    assert settings.api_base_url == "http://api.test"
+    assert settings.api_connect_timeout_seconds == 2.5
+    assert settings.api_read_timeout_seconds == 12.0
 
 
 def test_gemini_api_key_not_in_repr(monkeypatch):

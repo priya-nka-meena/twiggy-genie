@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 from google import genai
+from google.genai import types
 
 from twiggy_agent.config import AgentSettings
 from twiggy_agent.gemini_agent import AgentError, GeminiAgent
@@ -107,7 +108,7 @@ class FakeGeminiClient:
         self.aio = SimpleNamespace(models=_FakeAioModels(self))
 
     async def _generate(self, *, model, contents, config):
-        self.calls.append({"model": model, "contents": contents, "config": config})
+        self.calls.append({"model": model, "contents": list(contents), "config": config})
         if not self.responses:
             raise AssertionError("FakeGeminiClient ran out of responses")
         item = self.responses.pop(0)
@@ -122,7 +123,11 @@ def _fc(name: str, args=None) -> SimpleNamespace:
 
 def _text_response(text: str) -> SimpleNamespace:
     return SimpleNamespace(
-        candidates=[SimpleNamespace(content=SimpleNamespace(parts=[SimpleNamespace(text=text)]))],
+        candidates=[
+            SimpleNamespace(
+                content=SimpleNamespace(role="model", parts=[SimpleNamespace(text=text)])
+            )
+        ],
         function_calls=[],
     )
 
@@ -130,7 +135,7 @@ def _text_response(text: str) -> SimpleNamespace:
 def _call_response(*calls) -> SimpleNamespace:
     parts = [SimpleNamespace(function_call=SimpleNamespace(name=call.name, args=call.args)) for call in calls]
     return SimpleNamespace(
-        candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts))],
+        candidates=[SimpleNamespace(content=SimpleNamespace(role="model", parts=parts))],
         function_calls=list(calls),
     )
 
@@ -375,3 +380,59 @@ def test_automatic_function_calling_disabled_and_exactly_eight_tools():
         declarations = config.tools[0].function_declarations
         assert len(declarations) == 8
         assert {decl.name for decl in declarations} == set(ALLOWED_TOOLS)
+
+
+def test_history_is_passed_to_gemini_and_only_current_turn_contents_returned():
+    settings = _settings()
+    mcp = FakeMcpClient(_eight_tool_infos())
+    responses = [_text_response("Two paneer dishes.")]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+    history = [
+        types.Content(role="user", parts=[types.Part.from_text(text="find me dinner")]),
+        types.Content(
+            role="model",
+            parts=[types.Part.from_function_call(name="view_cart", args={})],
+        ),
+        types.Content(
+            role="user",
+            parts=[
+                types.Part.from_function_response(
+                    name="view_cart",
+                    response={"ok": True, "tool": "view_cart"},
+                )
+            ],
+        ),
+    ]
+
+    result = _run(agent.run("make it two", "token-abc", history=history))
+
+    assert result.text == "Two paneer dishes."
+    first_contents = genai_client.calls[0]["contents"]
+    assert len(first_contents) == 4
+    assert [content.role for content in first_contents[:3]] == ["user", "model", "user"]
+    assert first_contents[1].parts[0].function_call.name == "view_cart"
+    assert first_contents[2].parts[0].function_response.name == "view_cart"
+    assert first_contents[3].role == "user"
+    assert first_contents[3].parts[0].text == "make it two"
+
+    assert len(result.contents) == 2
+    assert [content["role"] for content in result.contents] == ["user", "model"]
+    assert result.contents[0]["parts"][0]["text"] == "make it two"
+    assert result.contents[1]["parts"][0]["text"] == "Two paneer dishes."
+    assert all(content["parts"][0].get("text") != "find me dinner" for content in result.contents)
+
+
+def test_current_turn_contents_include_function_call_and_function_response():
+    settings = _settings()
+    mcp = FakeMcpClient(_eight_tool_infos())
+    responses = [_call_response(_fc("view_cart", {})), _text_response("Done.")]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("show cart", "token-abc"))
+
+    assert [content["role"] for content in result.contents] == ["user", "model", "user", "model"]
+    assert result.contents[1]["parts"][0]["function_call"]["name"] == "view_cart"
+    function_response = result.contents[2]["parts"][0]["function_response"]
+    assert function_response["name"] == "view_cart"
+    assert function_response["response"]["ok"] is True
+    assert result.contents[3]["parts"][0]["text"] == "Done."
