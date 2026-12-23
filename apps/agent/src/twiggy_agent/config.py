@@ -1,6 +1,6 @@
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 try:
     from dotenv import load_dotenv
@@ -15,6 +15,11 @@ class AgentSettings:
     mcp_server_url: str
     mcp_connect_timeout_seconds: float
     mcp_read_timeout_seconds: float
+    gemini_api_key: str | None = field(default=None, repr=False)
+    gemini_model: str = ""
+    max_model_turns: int = 6
+    max_tool_calls: int = 8
+    max_function_calls_per_turn: int = 2
 
 
 def _env_float(name: str, default: float) -> float:
@@ -30,9 +35,32 @@ def _env_float(name: str, default: float) -> float:
     return value
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer (got {raw!r})")
+    return value
+
+
 def load_settings() -> AgentSettings:
+    max_model_turns = _env_int("MAX_MODEL_TURNS", 6)
+    max_tool_calls = _env_int("MAX_TOOL_CALLS", 8)
+    max_function_calls_per_turn = _env_int("MAX_FUNCTION_CALLS_PER_TURN", 2)
+    if max_function_calls_per_turn > max_tool_calls:
+        raise ValueError("MAX_FUNCTION_CALLS_PER_TURN must be less than or equal to MAX_TOOL_CALLS")
     return AgentSettings(
         mcp_server_url=os.environ.get("MCP_SERVER_URL", "http://127.0.0.1:8000/mcp"),
         mcp_connect_timeout_seconds=_env_float("MCP_CONNECT_TIMEOUT_SECONDS", 5.0),
         mcp_read_timeout_seconds=_env_float("MCP_READ_TIMEOUT_SECONDS", 30.0),
+        gemini_api_key=(os.environ.get("GEMINI_API_KEY") or "").strip() or None,
+        gemini_model=(os.environ.get("GEMINI_MODEL") or "").strip(),
+        max_model_turns=max_model_turns,
+        max_tool_calls=max_tool_calls,
+        max_function_calls_per_turn=max_function_calls_per_turn,
     )
