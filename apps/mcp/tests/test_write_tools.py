@@ -18,6 +18,7 @@ from twiggy_mcp.tools import register_read_tools, register_write_tools
 
 PREVIEW_ID = "223e4567-e89b-42d3-a456-426614174000"
 ORDER_ID = "323e4567-e89b-42d3-a456-426614174000"
+CART_ITEM_ID = "423e4567-e89b-42d3-a456-426614174000"
 
 
 def make_access_token(token: str = "test-token", subject: str = "user-1") -> AccessToken:
@@ -63,7 +64,7 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
         user = AuthenticatedUser(make_access_token(token, subject))
         auth_context_var.set(user)
 
-    async def test_eight_tools_registered_and_write_tools_not_read_only(self):
+    async def test_eleven_tools_registered_and_write_tools_not_read_only(self):
         tools = {tool.name: tool for tool in await self.mcp.list_tools()}
         self.assertEqual(
             set(tools),
@@ -73,12 +74,23 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
                 "view_cart",
                 "track_order",
                 "add_to_cart",
+                "update_cart_item",
+                "remove_cart_item",
+                "clear_cart",
                 "preview_order",
                 "place_order",
                 "cancel_order",
             },
         )
-        for name in ("add_to_cart", "preview_order", "place_order", "cancel_order"):
+        for name in (
+            "add_to_cart",
+            "update_cart_item",
+            "remove_cart_item",
+            "clear_cart",
+            "preview_order",
+            "place_order",
+            "cancel_order",
+        ):
             self.assertFalse(tools[name].annotations.read_only_hint, name)
             self.assertNotIn("user_id", tools[name].input_schema["properties"])
         for name in ("search_restaurants", "get_menu", "view_cart", "track_order"):
@@ -140,6 +152,164 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ToolError) as ctx:
             await self.tool("add_to_cart").fn(dish_id="D0001", quantity=1)
         self.assertIn("CONNECTION_ERROR", str(ctx.exception))
+
+    async def test_cart_followup_tool_schemas_have_no_identity_or_price_fields(self):
+        tools = {tool.name: tool for tool in await self.mcp.list_tools()}
+        update = tools["update_cart_item"]
+        self.assertEqual(set(update.input_schema["properties"]), {"cart_item_id", "quantity"})
+        self.assertEqual(update.input_schema["required"], ["cart_item_id", "quantity"])
+
+        remove = tools["remove_cart_item"]
+        self.assertEqual(set(remove.input_schema["properties"]), {"cart_item_id"})
+        self.assertEqual(remove.input_schema["required"], ["cart_item_id"])
+
+        clear = tools["clear_cart"]
+        self.assertEqual(clear.input_schema["properties"], {})
+        self.assertEqual(clear.input_schema.get("required", []), [])
+
+        for name in ("update_cart_item", "remove_cart_item", "clear_cart"):
+            props = tools[name].input_schema["properties"]
+            for forbidden in (
+                "user_id",
+                "price",
+                "total",
+                "subtotal",
+                "restaurant_id",
+                "status",
+                "dish_id",
+            ):
+                self.assertNotIn(forbidden, props)
+
+    async def test_update_cart_item_valid_request(self):
+        cart = {"id": "cart-1", "items": [{"id": CART_ITEM_ID, "quantity": 2}]}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json={"cart": cart})
+
+        self.handler = handler
+        self.set_auth("update-token", "user-8")
+
+        result = await self.tool("update_cart_item").fn(cart_item_id=CART_ITEM_ID, quantity=2)
+
+        self.assertEqual(result, {"cart": cart})
+        request = self.requests[0]
+        self.assertEqual(request.method, "PATCH")
+        self.assertEqual(request.url.path, f"/api/cart/items/{CART_ITEM_ID}")
+        self.assertEqual(request.headers["authorization"], "Bearer update-token")
+        self.assertEqual(json.loads(request.content), {"quantity": 2})
+
+    async def test_update_cart_item_invalid_arguments(self):
+        tool = self.tool("update_cart_item")
+        with self.assertRaises(ValidationError):
+            tool.fn_metadata.validate_arguments({"cart_item_id": "bad", "quantity": 1})
+        with self.assertRaises(ValidationError):
+            tool.fn_metadata.validate_arguments({"cart_item_id": CART_ITEM_ID, "quantity": 0})
+        with self.assertRaises(ValidationError):
+            tool.fn_metadata.validate_arguments({"cart_item_id": CART_ITEM_ID, "quantity": 21})
+        with self.assertRaises(ValidationError):
+            tool.fn_metadata.validate_arguments({"cart_item_id": CART_ITEM_ID, "quantity": 1.5})
+        with self.assertRaises(ValidationError):
+            tool.fn_metadata.validate_arguments({"cart_item_id": CART_ITEM_ID})
+
+    async def test_remove_cart_item_valid_request(self):
+        cart = {"id": "cart-1", "items": []}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json={"cart": cart})
+
+        self.handler = handler
+        self.set_auth("remove-token", "user-9")
+
+        result = await self.tool("remove_cart_item").fn(cart_item_id=CART_ITEM_ID)
+
+        self.assertEqual(result, {"cart": cart})
+        request = self.requests[0]
+        self.assertEqual(request.method, "DELETE")
+        self.assertEqual(request.url.path, f"/api/cart/items/{CART_ITEM_ID}")
+        self.assertEqual(request.headers["authorization"], "Bearer remove-token")
+
+    async def test_clear_cart_valid_request_and_rejects_arguments(self):
+        cart = {"id": "cart-1", "items": [], "item_count": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json={"cart": cart})
+
+        self.handler = handler
+        self.set_auth("clear-token", "user-10")
+
+        result = await self.tool("clear_cart").fn()
+
+        self.assertEqual(result, {"cart": cart})
+        request = self.requests[0]
+        self.assertEqual(request.method, "DELETE")
+        self.assertEqual(request.url.path, "/api/cart")
+        self.assertEqual(request.headers["authorization"], "Bearer clear-token")
+
+        with self.assertRaises(TypeError):
+            await self.tool("clear_cart").fn(user_id="user-10")
+
+    async def test_cart_followup_api_errors_surface_codes(self):
+        cases = [
+            (
+                "update_cart_item",
+                {"cart_item_id": CART_ITEM_ID, "quantity": 1},
+                404,
+                "CART_ITEM_NOT_FOUND",
+                "Cart item not found",
+            ),
+            (
+                "remove_cart_item",
+                {"cart_item_id": CART_ITEM_ID},
+                404,
+                "CART_ITEM_NOT_FOUND",
+                "Cart item not found",
+            ),
+            ("clear_cart", {}, 500, None, "boom"),
+        ]
+        for name, args, status, code, message in cases:
+            with self.subTest(name=name):
+                def handler(
+                    request: httpx.Request,
+                    status=status,
+                    code=code,
+                    message=message,
+                ) -> httpx.Response:
+                    self.requests.append(request)
+                    body = {"error": message}
+                    if code is not None:
+                        body["code"] = code
+                    return httpx.Response(status, json=body)
+
+                self.handler = handler
+                self.set_auth()
+                with self.assertRaises(ToolError) as ctx:
+                    await self.tool(name).fn(**args)
+                self.assertIn(code or "HTTP_500", str(ctx.exception))
+                self.assertIn(message, str(ctx.exception))
+
+    async def test_cart_followup_timeout_does_not_retry(self):
+        self.requests.clear()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            raise httpx.ConnectTimeout("timed out")
+
+        self.handler = handler
+        self.set_auth()
+        cases = [
+            ("update_cart_item", {"cart_item_id": CART_ITEM_ID, "quantity": 1}),
+            ("remove_cart_item", {"cart_item_id": CART_ITEM_ID}),
+            ("clear_cart", {}),
+        ]
+        for name, args in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ToolError) as ctx:
+                    await self.tool(name).fn(**args)
+                self.assertIn("TIMEOUT", str(ctx.exception))
+        self.assertEqual(len(self.requests), 3)
 
     async def test_preview_order_valid_and_no_local_pricing(self):
         preview = {
@@ -313,11 +483,20 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(message, str(ctx.exception))
 
     async def test_missing_auth_rejected_for_write_tools(self):
-        with self.assertRaises(ToolError) as ctx:
-            await self.tool("add_to_cart").fn(dish_id="D0001", quantity=1)
-        self.assertIn("Authentication required", str(ctx.exception))
-        with self.assertRaises(ToolError):
-            await self.tool("place_order").fn(preview_id=PREVIEW_ID, confirm=True)
+        cases = [
+            ("add_to_cart", {"dish_id": "D0001", "quantity": 1}),
+            ("update_cart_item", {"cart_item_id": CART_ITEM_ID, "quantity": 1}),
+            ("remove_cart_item", {"cart_item_id": CART_ITEM_ID}),
+            ("clear_cart", {}),
+            ("preview_order", {}),
+            ("place_order", {"preview_id": PREVIEW_ID, "confirm": True}),
+            ("cancel_order", {"order_id": ORDER_ID}),
+        ]
+        for name, args in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ToolError) as ctx:
+                    await self.tool(name).fn(**args)
+                self.assertIn("Authentication required", str(ctx.exception))
 
     def test_write_tools_do_not_access_postgres_directly(self):
         source = inspect.getsource(write_tools_module)

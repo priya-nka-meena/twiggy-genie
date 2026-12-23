@@ -31,3 +31,28 @@ async def post_json(
         return await client.post(path, access_token=access_token, json=json)
     except CommerceApiError as exc:
         raise tool_error(exc) from exc
+
+
+async def patch_json(
+    client: CommerceApiClient,
+    path: str,
+    *,
+    access_token: str,
+    json: Any | None = None,
+) -> Any:
+    try:
+        return await client.patch(path, access_token=access_token, json=json)
+    except CommerceApiError as exc:
+        raise tool_error(exc) from exc
+
+
+async def delete_json(
+    client: CommerceApiClient,
+    path: str,
+    *,
+    access_token: str,
+) -> Any:
+    try:
+        return await client.delete(path, access_token=access_token)
+    except CommerceApiError as exc:
+        raise tool_error(exc) from exc

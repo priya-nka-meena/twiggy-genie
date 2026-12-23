@@ -5,7 +5,7 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 
 from twiggy_mcp.api_client import CommerceApiClient
-from twiggy_mcp.tools.common import post_json, require_access_token
+from twiggy_mcp.tools.common import delete_json, patch_json, post_json, require_access_token
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -17,6 +17,7 @@ ORDER_ID_PATTERN = (
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 PREVIEW_ID_PATTERN = ORDER_ID_PATTERN
+CART_ITEM_ID_PATTERN = ORDER_ID_PATTERN
 MAX_CART_ITEM_QUANTITY = 20
 
 ADDITIVE_WRITE_ANNOTATIONS = ToolAnnotations(
@@ -30,6 +31,27 @@ DESTRUCTIVE_WRITE_ANNOTATIONS = ToolAnnotations(
     read_only_hint=False,
     destructive_hint=True,
     idempotent_hint=False,
+    open_world_hint=True,
+)
+
+UPDATE_CART_ITEM_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=True,
+)
+
+REMOVE_CART_ITEM_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
+
+CLEAR_CART_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=True,
     open_world_hint=True,
 )
 
@@ -48,6 +70,18 @@ class PlaceOrderOutput(TypedDict):
 
 class CancelOrderOutput(TypedDict):
     order: dict[str, Any]
+
+
+class UpdateCartItemOutput(TypedDict):
+    cart: dict[str, Any]
+
+
+class RemoveCartItemOutput(TypedDict):
+    cart: dict[str, Any]
+
+
+class ClearCartOutput(TypedDict):
+    cart: dict[str, Any]
 
 
 def register_write_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
@@ -77,6 +111,67 @@ def register_write_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
             access_token=token,
             json={"dish_id": dish_id, "quantity": quantity},
         )
+
+    @mcp.tool(
+        name="update_cart_item",
+        description=(
+            "Update the quantity of an existing cart item for the authenticated user. "
+            "Accepts only the cart item UUID and new quantity (1-20); Express revalidates "
+            "dish availability, guardrails, and budget. Returns the updated cart DTO."
+        ),
+        annotations=UPDATE_CART_ITEM_ANNOTATIONS,
+    )
+    async def update_cart_item(
+        cart_item_id: Annotated[
+            str,
+            Field(pattern=CART_ITEM_ID_PATTERN, description="Cart item UUID"),
+        ],
+        quantity: Annotated[
+            int,
+            Field(ge=1, le=MAX_CART_ITEM_QUANTITY, description="New quantity (1-20)"),
+        ],
+    ) -> UpdateCartItemOutput:
+        token = require_access_token()
+        return await patch_json(
+            client,
+            f"/api/cart/items/{cart_item_id}",
+            access_token=token,
+            json={"quantity": quantity},
+        )
+
+    @mcp.tool(
+        name="remove_cart_item",
+        description=(
+            "Remove one existing cart item from the authenticated user's cart by cart "
+            "item UUID. Returns the updated cart DTO. Do not retry automatically after "
+            "an ambiguous timeout."
+        ),
+        annotations=REMOVE_CART_ITEM_ANNOTATIONS,
+    )
+    async def remove_cart_item(
+        cart_item_id: Annotated[
+            str,
+            Field(pattern=CART_ITEM_ID_PATTERN, description="Cart item UUID"),
+        ],
+    ) -> RemoveCartItemOutput:
+        token = require_access_token()
+        return await delete_json(
+            client,
+            f"/api/cart/items/{cart_item_id}",
+            access_token=token,
+        )
+
+    @mcp.tool(
+        name="clear_cart",
+        description=(
+            "Clear all items from the authenticated user's cart. Accepts no arguments; "
+            "identity comes only from the bearer token. Returns the emptied cart DTO."
+        ),
+        annotations=CLEAR_CART_ANNOTATIONS,
+    )
+    async def clear_cart() -> ClearCartOutput:
+        token = require_access_token()
+        return await delete_json(client, "/api/cart", access_token=token)
 
     @mcp.tool(
         name="preview_order",

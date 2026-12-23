@@ -26,13 +26,16 @@ def _settings(**overrides) -> AgentSettings:
     return AgentSettings(**base)
 
 
-def _eight_tool_infos() -> list[ToolInfo]:
+def _allowed_tool_infos() -> list[ToolInfo]:
     names = [
         "search_restaurants",
         "get_menu",
         "view_cart",
         "track_order",
         "add_to_cart",
+        "update_cart_item",
+        "remove_cart_item",
+        "clear_cart",
         "preview_order",
         "place_order",
         "cancel_order",
@@ -164,7 +167,7 @@ def _run(coro):
 
 def test_successful_function_call_and_final_text():
     settings = _settings()
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [_call_response(_fc("view_cart", {})), _text_response("Your cart is empty.")]
     agent, genai_client, factory = _make_agent(settings, mcp, responses)
 
@@ -180,7 +183,7 @@ def test_successful_function_call_and_final_text():
 
 def test_successful_gemini_response_without_function_calls():
     settings = _settings()
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [_text_response("Hello! How can I help?")]
     agent, genai_client, _ = _make_agent(settings, mcp, responses)
 
@@ -195,7 +198,7 @@ def test_successful_gemini_response_without_function_calls():
 
 def test_multiple_tool_calls_within_limits():
     settings = _settings(max_function_calls_per_turn=2, max_tool_calls=4, max_model_turns=6)
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [
         _call_response(_fc("view_cart", {}), _fc("search_restaurants", {"city": "Pune"})),
         _text_response("Done."),
@@ -214,7 +217,7 @@ def test_multiple_tool_calls_within_limits():
 
 def test_unknown_tool_rejection():
     settings = _settings()
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [_call_response(_fc("evil_tool", {})), _text_response("I can't do that.")]
     agent, genai_client, _ = _make_agent(settings, mcp, responses)
 
@@ -230,7 +233,7 @@ def test_unknown_tool_rejection():
 def test_invalid_arguments():
     settings = _settings()
     mcp = FakeMcpClient(
-        _eight_tool_infos(),
+        _allowed_tool_infos(),
         call_results={"add_to_cart": McpClientError("INVALID_ARGUMENTS", "add_to_cart: 'quantity' is required")},
     )
     responses = [_call_response(_fc("add_to_cart", {"dish_id": "D0001"})), _text_response("Please provide quantity.")]
@@ -248,7 +251,7 @@ def test_invalid_arguments():
 def test_mcp_error():
     settings = _settings()
     mcp = FakeMcpClient(
-        _eight_tool_infos(),
+        _allowed_tool_infos(),
         call_results={"view_cart": McpClientError("TIMEOUT", "MCP request timed out")},
     )
     responses = [_call_response(_fc("view_cart", {})), _text_response("Cart unavailable.")]
@@ -264,7 +267,7 @@ def test_mcp_error():
 
 def test_gemini_api_error():
     settings = _settings()
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     error = genai.errors.ClientError(429, {"message": "quota", "status": "RESOURCE_EXHAUSTED"}, None)
     agent, _, _ = _make_agent(settings, mcp, [error])
 
@@ -277,7 +280,7 @@ def test_gemini_api_error():
 
 def test_model_turn_limit():
     settings = _settings(max_model_turns=2, max_tool_calls=10, max_function_calls_per_turn=2)
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [_call_response(_fc("view_cart", {})), _call_response(_fc("view_cart", {}))]
     agent, _, _ = _make_agent(settings, mcp, responses)
 
@@ -294,7 +297,7 @@ def test_model_turn_limit():
 
 def test_tool_call_limit():
     settings = _settings(max_model_turns=6, max_tool_calls=1, max_function_calls_per_turn=2)
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [
         _call_response(_fc("view_cart", {}), _fc("search_restaurants", {"city": "Pune"})),
         _text_response("Done."),
@@ -315,7 +318,7 @@ def test_tool_call_limit():
 
 def test_per_turn_function_call_limit():
     settings = _settings(max_model_turns=6, max_tool_calls=5, max_function_calls_per_turn=1)
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [
         _call_response(_fc("view_cart", {}), _fc("search_restaurants", {"city": "Pune"})),
         _text_response("Done."),
@@ -336,7 +339,7 @@ def test_per_turn_function_call_limit():
 
 def test_place_order_blocked_without_trusted_approval():
     settings = _settings()
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [
         _call_response(_fc("place_order", {"preview_id": "prev-1", "confirm": True})),
         _text_response("Please confirm your order."),
@@ -354,7 +357,7 @@ def test_place_order_blocked_without_trusted_approval():
 
 def test_bearer_token_not_sent_to_gemini():
     settings = _settings()
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [_call_response(_fc("view_cart", {})), _text_response("Done.")]
     agent, genai_client, factory = _make_agent(settings, mcp, responses)
 
@@ -366,9 +369,9 @@ def test_bearer_token_not_sent_to_gemini():
         assert "token-abc" not in str(call["config"])
 
 
-def test_automatic_function_calling_disabled_and_exactly_eight_tools():
+def test_automatic_function_calling_disabled_and_exactly_eleven_tools():
     settings = _settings()
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [_call_response(_fc("view_cart", {})), _text_response("Done.")]
     agent, genai_client, _ = _make_agent(settings, mcp, responses)
 
@@ -378,13 +381,13 @@ def test_automatic_function_calling_disabled_and_exactly_eight_tools():
         config = call["config"]
         assert config.automatic_function_calling.disable is True
         declarations = config.tools[0].function_declarations
-        assert len(declarations) == 8
+        assert len(declarations) == 11
         assert {decl.name for decl in declarations} == set(ALLOWED_TOOLS)
 
 
 def test_history_is_passed_to_gemini_and_only_current_turn_contents_returned():
     settings = _settings()
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [_text_response("Two paneer dishes.")]
     agent, genai_client, _ = _make_agent(settings, mcp, responses)
     history = [
@@ -424,7 +427,7 @@ def test_history_is_passed_to_gemini_and_only_current_turn_contents_returned():
 
 def test_current_turn_contents_include_function_call_and_function_response():
     settings = _settings()
-    mcp = FakeMcpClient(_eight_tool_infos())
+    mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [_call_response(_fc("view_cart", {})), _text_response("Done.")]
     agent, _, _ = _make_agent(settings, mcp, responses)
 
