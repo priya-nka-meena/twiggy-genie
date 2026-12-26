@@ -19,7 +19,10 @@ const envSchema = z.object({
   EVAL_API_SECRET: z.string().trim().min(1).optional(),
   AGENT_SERVICE_URL: z.string().trim().min(1).optional(),
   AGENT_INTERNAL_SECRET: z.string().trim().min(1).optional(),
-  AGENT_READ_TIMEOUT_SECONDS: z.coerce.number().positive().default(120)
+  AGENT_READ_TIMEOUT_SECONDS: z.coerce.number().positive().default(120),
+  GEOCODING_BASE_URL: z.string().url().default('https://nominatim.openstreetmap.org'),
+  GEOCODING_USER_AGENT: z.string().trim().min(1).default('TwiggyGenie/1.0 (local development)'),
+  GEOCODING_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(8000)
 });
 
 export type AppEnv = z.infer<typeof envSchema>;

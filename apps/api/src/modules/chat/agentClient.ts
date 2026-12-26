@@ -1,9 +1,15 @@
 import { z } from 'zod';
 import type { AppEnv } from '../../config/env.js';
 
+export interface AgentOrderApproval {
+  preview_id: string;
+  approval_id: string;
+}
+
 export interface AgentTurnInput {
   message: string;
   conversation_id?: string;
+  order_approval?: AgentOrderApproval;
 }
 
 export interface AgentTurnResponse {
@@ -52,6 +58,9 @@ export class AgentChatClient {
     const body: Record<string, unknown> = { message: input.message };
     if (input.conversation_id !== undefined) {
       body.conversation_id = input.conversation_id;
+    }
+    if (input.order_approval !== undefined) {
+      body.order_approval = input.order_approval;
     }
 
     let response: Response;

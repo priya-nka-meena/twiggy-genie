@@ -3,16 +3,18 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import uuid
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from .config import AgentSettings, load_settings
+from .gemini_agent import TrustedOrderApproval
 from .orchestrator import ConversationOrchestrator, OrchestratorError, OrchestratorTurnResult
 
 
 TURN_PATH = "/internal/chat/turn"
-_ALLOWED_BODY_KEYS = {"message", "conversation_id"}
+_ALLOWED_BODY_KEYS = {"message", "conversation_id", "order_approval"}
 
 
 class AgentTurnHandler:
@@ -39,6 +41,35 @@ class AgentTurnHandler:
     @staticmethod
     def _error(status_code: int, code: str, message: str) -> tuple[int, dict[str, Any]]:
         return status_code, {"error": message, "code": code}
+
+    @staticmethod
+    def _parse_order_approval(value: Any) -> TrustedOrderApproval | tuple[int, dict[str, Any]] | None:
+        if value is None:
+            return None
+        if not isinstance(value, dict) or set(value) != {"preview_id", "approval_id"}:
+            return AgentTurnHandler._error(
+                400,
+                "INVALID_ARGUMENTS",
+                "order_approval must contain only preview_id and approval_id",
+            )
+        preview_id = value.get("preview_id")
+        approval_id = value.get("approval_id")
+        if not isinstance(preview_id, str) or not isinstance(approval_id, str):
+            return AgentTurnHandler._error(
+                400,
+                "INVALID_ARGUMENTS",
+                "order_approval preview_id and approval_id must be strings",
+            )
+        try:
+            normalized_preview = str(uuid.UUID(preview_id.strip()))
+            normalized_approval = str(uuid.UUID(approval_id.strip()))
+        except (ValueError, AttributeError):
+            return AgentTurnHandler._error(
+                400,
+                "INVALID_ARGUMENTS",
+                "order_approval preview_id and approval_id must be UUIDs",
+            )
+        return TrustedOrderApproval(approval_id=normalized_approval, preview_id=normalized_preview)
 
     @staticmethod
     def _orchestrator_status(exc: OrchestratorError) -> int:
@@ -80,12 +111,16 @@ class AgentTurnHandler:
         if conversation_id is not None and not isinstance(conversation_id, str):
             return self._error(400, "INVALID_ARGUMENTS", "conversation_id must be a string when provided")
 
+        order_approval = self._parse_order_approval(payload.get("order_approval"))
+        if isinstance(order_approval, tuple):
+            return order_approval
+
         try:
             result = await self._orchestrator.run_turn(
                 access_token,
                 message,
                 conversation_id=conversation_id,
-                order_approval=None,
+                order_approval=order_approval,
             )
         except OrchestratorError as exc:
             return self._error(self._orchestrator_status(exc), exc.code, exc.message)

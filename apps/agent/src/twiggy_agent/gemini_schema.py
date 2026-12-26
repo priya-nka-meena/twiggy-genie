@@ -4,14 +4,21 @@ from typing import Any
 
 
 ALLOWED_TOOLS: tuple[str, ...] = (
+    "get_delivery_location",
+    "get_profile_preferences",
     "search_restaurants",
     "get_menu",
     "view_cart",
     "track_order",
+    "list_addresses",
+    "resolve_address",
     "add_to_cart",
     "update_cart_item",
     "remove_cart_item",
     "clear_cart",
+    "save_address",
+    "set_default_address",
+    "update_profile_preferences",
     "preview_order",
     "place_order",
     "cancel_order",
@@ -88,15 +95,42 @@ def _gemini_type(raw_type: Any, schema: dict[str, Any]) -> str:
     return _GEMINI_TYPES.get(str(raw_type), "OBJECT")
 
 
+def _unwrap_nullable_union(schema: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    for key in ("anyOf", "oneOf"):
+        variants = schema.get(key)
+        if not isinstance(variants, list):
+            continue
+        null_variants = [
+            variant
+            for variant in variants
+            if isinstance(variant, dict) and variant.get("type") == "null"
+        ]
+        non_null_variants = [
+            variant
+            for variant in variants
+            if isinstance(variant, dict) and variant.get("type") != "null"
+        ]
+        if null_variants and len(non_null_variants) == 1:
+            base = dict(non_null_variants[0])
+            for name, value in schema.items():
+                if name in {"anyOf", "oneOf", "type"}:
+                    continue
+                if name in {"description", "default", "title"} or name not in base:
+                    base[name] = value
+            return base, True
+    return schema, False
+
+
 def _convert_schema(schema: Any) -> dict[str, Any]:
     if not isinstance(schema, dict):
         return {}
 
+    schema, union_nullable = _unwrap_nullable_union(schema)
     notes: list[str] = []
     raw_type = schema.get("type")
-    nullable = False
+    nullable = union_nullable
     if isinstance(raw_type, list):
-        nullable = "null" in raw_type
+        nullable = nullable or "null" in raw_type
         non_null = [t for t in raw_type if t != "null"]
         if len(non_null) != 1:
             notes.append(f"union type {raw_type!r} simplified")

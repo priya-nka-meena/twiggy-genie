@@ -4,11 +4,11 @@ import type { UserProfileRow, UserRow } from '../auth/auth.repo.js';
 
 export interface UpdateProfileRepoInput {
   userId: string;
-  diet?: DietType;
-  allergens?: readonly Allergen[];
+  diet?: DietType | null;
+  allergens?: readonly Allergen[] | null;
   defaultCity?: string | null;
   defaultBudgetPaise?: number | null;
-  maxSpiceLevel?: number;
+  maxSpiceLevel?: number | null;
 }
 
 export async function updateUserFullName(
@@ -41,7 +41,7 @@ export async function updateUserProfileRow(
     setClauses.push(`diet = $${params.length}`);
   }
   if (input.allergens !== undefined) {
-    params.push([...input.allergens]);
+    params.push(input.allergens === null ? null : [...input.allergens]);
     setClauses.push(`allergens = $${params.length}`);
   }
   if (input.defaultCity !== undefined) {

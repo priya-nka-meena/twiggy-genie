@@ -1,9 +1,10 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/pool.js';
-import { resolveCityCenter, type Coordinates } from '../../config/cityCenters.js';
+import type { Coordinates } from '../../config/cityCenters.js';
 import { listAddressesByUserId } from '../addresses/addresses.repo.js';
 import { findRestaurantRowById, deleteAllCartItems, lockCartByUserId, findCartItemsWithDishes, updateCartRestaurantAndBumpVersion, type CartItemWithDishRow } from '../cart/cart.repo.js';
 import { calculateDeliveryEta } from '../catalog/geo.js';
+import { resolveDeliveryLocation } from '../catalog/location.js';
 import { paiseToInrDisplay, toRestaurantDTO } from '../catalog/catalog.service.js';
 import type { RestaurantRow } from '../catalog/catalog.types.js';
 import { evaluateCheckoutCart } from '../checkout/checkout.service.js';
@@ -124,22 +125,27 @@ function assertNoOrderViolations(violations: GuardrailViolation[]): void {
 async function resolveOrderDestinationCoordinates(
   client: PoolClient,
   userId: string,
-  restaurantRow: RestaurantRow,
   profile: { default_city: string | null } | null
 ): Promise<Coordinates> {
   const addresses = await listAddressesByUserId(client, userId);
-  const address = addresses.find((a) => a.is_default) ?? addresses[0];
-  if (address) {
-    return { lat: address.lat, lng: address.lng };
-  }
+  const address = addresses.find((a) => a.is_default);
 
-  const city = profile?.default_city ?? restaurantRow.city;
-  const center = city ? resolveCityCenter(city) : null;
-  if (center) {
-    return center;
-  }
+  const location = resolveDeliveryLocation({
+    ...(profile?.default_city ? { profileCity: profile.default_city } : {}),
+    ...(address
+      ? { defaultAddress: { lat: address.lat, lng: address.lng, city: address.city } }
+      : {}),
+    requireCoordinates: true
+  });
 
-  return { lat: restaurantRow.lat, lng: restaurantRow.lng };
+  if (location.coordinates === undefined) {
+    throw new OrderError(
+      400,
+      'LOCATION_REQUIRED',
+      'A delivery address or supported profile city is required to place this order'
+    );
+  }
+  return location.coordinates;
 }
 
 function computeOrderTiming(
@@ -257,7 +263,6 @@ export async function placeOrder(
     const destinationCoords = await resolveOrderDestinationCoordinates(
       client,
       userId,
-      restaurantRow,
       evaluation.profile
     );
     const timing = computeOrderTiming(items, restaurantRow, destinationCoords);

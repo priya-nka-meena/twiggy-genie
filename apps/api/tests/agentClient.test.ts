@@ -47,6 +47,40 @@ describe('AgentChatClient', () => {
     expect(JSON.stringify(result)).not.toContain('internal-secret');
   });
 
+  it('forwards order_approval to the agent service', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return jsonResponse(200, {
+        conversation_id: 'conv-1',
+        text: 'ok',
+        tool_calls: [],
+        tool_results: [],
+        turns_used: 1,
+        limit_exceeded: false
+      });
+    }) as typeof fetch;
+
+    const client = new AgentChatClient(BASE_ENV, fetchImpl);
+    await client.sendTurn('user-token', {
+      message: 'Confirm and place the order.',
+      conversation_id: 'conv-1',
+      order_approval: {
+        preview_id: '223e4567-e89b-42d3-a456-426614174000',
+        approval_id: '523e4567-e89b-42d3-a456-426614174000'
+      }
+    });
+
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      message: 'Confirm and place the order.',
+      conversation_id: 'conv-1',
+      order_approval: {
+        preview_id: '223e4567-e89b-42d3-a456-426614174000',
+        approval_id: '523e4567-e89b-42d3-a456-426614174000'
+      }
+    });
+  });
+
   it('returns 503 when agent service is not configured', async () => {
     const client = new AgentChatClient({} as AppEnv);
     await expect(client.sendTurn('user-token', { message: 'hi' })).rejects.toMatchObject({

@@ -189,9 +189,9 @@ export async function addCartItem(
     const profile = await findUserProfileByUserId(client, userId);
     const profileConstraints = profile
       ? {
-          diet: profile.diet,
-          allergens: profile.allergens,
-          max_spice_level: profile.max_spice_level,
+          ...(profile.diet != null ? { diet: profile.diet } : {}),
+          allergens: profile.allergens ?? [],
+          ...(profile.max_spice_level != null ? { max_spice_level: profile.max_spice_level } : {}),
           default_budget_paise: profile.default_budget_paise
         }
       : {};
@@ -287,9 +287,9 @@ export async function updateCartItemQuantity(
     const profile = await findUserProfileByUserId(client, userId);
     const profileConstraints = profile
       ? {
-          diet: profile.diet,
-          allergens: profile.allergens,
-          max_spice_level: profile.max_spice_level,
+          ...(profile.diet != null ? { diet: profile.diet } : {}),
+          allergens: profile.allergens ?? [],
+          ...(profile.max_spice_level != null ? { max_spice_level: profile.max_spice_level } : {}),
           default_budget_paise: profile.default_budget_paise
         }
       : {};

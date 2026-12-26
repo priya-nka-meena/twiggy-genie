@@ -1,3 +1,4 @@
+import json
 import unittest
 
 import httpx
@@ -62,7 +63,16 @@ class ReadToolsTestCase(unittest.IsolatedAsyncioTestCase):
         tools = {tool.name: tool for tool in await self.mcp.list_tools()}
         self.assertEqual(
             set(tools),
-            {"search_restaurants", "get_menu", "view_cart", "track_order"},
+            {
+                "get_delivery_location",
+                "get_profile_preferences",
+                "list_addresses",
+                "resolve_address",
+                "search_restaurants",
+                "get_menu",
+                "view_cart",
+                "track_order",
+            },
         )
 
         search = tools["search_restaurants"].input_schema
@@ -83,12 +93,29 @@ class ReadToolsTestCase(unittest.IsolatedAsyncioTestCase):
             "lng",
             "sort_by",
             "q",
+            "include_closed",
             "limit",
             "offset",
         ):
             self.assertIn(key, props)
         self.assertNotIn("user_id", props)
-        self.assertEqual(tools["search_restaurants"].output_schema["required"], ["restaurants", "count"])
+        self.assertEqual(
+            tools["search_restaurants"].output_schema["required"],
+            ["restaurants", "count", "location"],
+        )
+
+        location_tool = tools["get_delivery_location"]
+        self.assertEqual(location_tool.input_schema["properties"], {})
+        self.assertEqual(location_tool.output_schema["required"], ["location"])
+        payload_schema = location_tool.output_schema["$defs"]["DeliveryLocationPayload"]
+        self.assertEqual(
+            set(payload_schema["properties"]),
+            {"resolved", "source", "city", "has_coordinates"},
+        )
+        self.assertEqual(
+            payload_schema["required"],
+            ["resolved", "source", "city", "has_coordinates"],
+        )
 
         menu = tools["get_menu"].input_schema
         self.assertEqual(menu["required"], ["restaurant_id"])
@@ -136,6 +163,7 @@ class ReadToolsTestCase(unittest.IsolatedAsyncioTestCase):
             lng=77.59,
             sort_by="eta",
             q="dosa",
+            include_closed=True,
             limit=10,
             offset=5,
         )
@@ -159,6 +187,7 @@ class ReadToolsTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(params["lng"], "77.59")
         self.assertEqual(params["sort_by"], "eta")
         self.assertEqual(params["q"], "dosa")
+        self.assertEqual(params["include_closed"], "true")
         self.assertEqual(params["limit"], "10")
         self.assertEqual(params["offset"], "5")
         self.assertIn("max_price_inr", params)
@@ -209,6 +238,142 @@ class ReadToolsTestCase(unittest.IsolatedAsyncioTestCase):
             await self.tool("get_menu").fn(restaurant_id="R999")
         self.assertIn("Restaurant not found", str(ctx.exception))
         self.assertIn("HTTP_404", str(ctx.exception))
+
+    async def test_get_delivery_location_uses_token_identity(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "location": {
+                        "resolved": True,
+                        "source": "default_address",
+                        "city": "Bengaluru",
+                        "has_coordinates": True,
+                    }
+                },
+            )
+
+        self.handler = handler
+        self.set_auth("loc-token", "user-7")
+
+        result = await self.tool("get_delivery_location").fn()
+        self.assertEqual(
+            result,
+            {
+                "location": {
+                    "resolved": True,
+                    "source": "default_address",
+                    "city": "Bengaluru",
+                    "has_coordinates": True,
+                }
+            },
+        )
+        request = self.requests[0]
+        self.assertEqual(request.url.path, "/api/profile/delivery-location")
+        self.assertEqual(request.headers["authorization"], "Bearer loc-token")
+
+    async def test_get_profile_preferences_returns_nullable_preferences(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "user": {"id": "user-7"},
+                    "profile": {
+                        "diet": "veg",
+                        "allergens": ["peanut"],
+                        "default_city": "Bengaluru",
+                        "default_budget_paise": 50000,
+                        "max_spice_level": 2,
+                    },
+                },
+            )
+
+        self.handler = handler
+        self.set_auth("pref-token", "user-7")
+
+        result = await self.tool("get_profile_preferences").fn()
+        self.assertEqual(
+            result,
+            {
+                "diet": "veg",
+                "allergens": ["peanut"],
+                "default_city": "Bengaluru",
+                "default_budget_paise": 50000,
+                "default_budget_inr": 500.0,
+                "max_spice_level": 2,
+            },
+        )
+        request = self.requests[0]
+        self.assertEqual(request.method, "GET")
+        self.assertEqual(request.url.path, "/api/profile")
+        self.assertEqual(request.headers["authorization"], "Bearer pref-token")
+
+    async def test_list_addresses_strips_coordinates(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "addresses": [
+                        {
+                            "id": ORDER_ID,
+                            "label": "Home",
+                            "address_line": "1 Residency Road",
+                            "city": "Bengaluru",
+                            "lat": 12.9716,
+                            "lng": 77.5946,
+                            "is_default": True,
+                        }
+                    ],
+                    "count": 1,
+                },
+            )
+
+        self.handler = handler
+        self.set_auth("addr-token", "user-8")
+
+        result = await self.tool("list_addresses").fn()
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["addresses"][0]["label"], "Home")
+        self.assertNotIn("lat", result["addresses"][0])
+        self.assertNotIn("lng", result["addresses"][0])
+        request = self.requests[0]
+        self.assertEqual(request.url.path, "/api/addresses")
+        self.assertEqual(request.headers["authorization"], "Bearer addr-token")
+
+    async def test_resolve_address_posts_human_address(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "address": {
+                        "label": "Home",
+                        "address_line": "1 Residency Road",
+                        "city": "Bengaluru",
+                        "formatted_address": "1 Residency Road, Bengaluru, India",
+                    }
+                },
+            )
+
+        self.handler = handler
+        self.set_auth()
+
+        result = await self.tool("resolve_address").fn(
+            label="Home",
+            city="Bengaluru",
+            address_line="1 Residency Road",
+        )
+        self.assertEqual(result["address"]["formatted_address"], "1 Residency Road, Bengaluru, India")
+        request = self.requests[0]
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.url.path, "/api/addresses/resolve")
+        self.assertEqual(
+            json.loads(request.content),
+            {"label": "Home", "city": "Bengaluru", "address_line": "1 Residency Road"},
+        )
 
     async def test_view_cart_uses_token_identity_only(self):
         def handler(request: httpx.Request) -> httpx.Response:
@@ -287,4 +452,6 @@ class ReadToolsTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__ == "__main__":
+    unittest.main()
+    unittest.main()
     unittest.main()

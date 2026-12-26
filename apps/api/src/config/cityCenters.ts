@@ -16,6 +16,20 @@ export const SUPPORTED_CITY_CENTERS: Readonly<Record<string, Coordinates>> = {
   pune: { lat: 18.5204, lng: 73.8567 }
 };
 
+/**
+ * City name aliases mapping to canonical names.
+ * Supports common alternate spellings and historical names.
+ */
+export const CITY_ALIASES: Readonly<Record<string, string>> = {
+  bangalore: 'bengaluru',
+  'bengaluru': 'bengaluru',
+  mumbai: 'mumbai',
+  delhi: 'delhi',
+  hyderabad: 'hyderabad',
+  chennai: 'chennai',
+  pune: 'pune'
+};
+
 export const SUPPORTED_CITIES = [
   'Bengaluru',
   'Mumbai',
@@ -27,5 +41,6 @@ export const SUPPORTED_CITIES = [
 
 export function resolveCityCenter(city: string): Coordinates | null {
   const key = city.trim().toLowerCase();
-  return SUPPORTED_CITY_CENTERS[key] ?? null;
+  const canonicalKey = CITY_ALIASES[key] ?? key;
+  return SUPPORTED_CITY_CENTERS[canonicalKey] ?? null;
 }

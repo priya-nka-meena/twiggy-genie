@@ -1,9 +1,10 @@
 import type { Pool } from 'pg';
-import { resolveCityCenter, type Coordinates } from '../../config/cityCenters.js';
+import { SUPPORTED_CITIES, type Coordinates } from '../../config/cityCenters.js';
 import { convertInrToPaiseStrict } from '../../db/seed.js';
 import { listAddressesByUserId } from '../addresses/addresses.repo.js';
 import { findUserProfileByUserId } from '../auth/auth.repo.js';
 import { findDishes, findRestaurantById, findRestaurants } from './catalog.repo.js';
+import { resolveDeliveryLocation, type DeliveryLocationAddress } from './location.js';
 import type {
   Allergen,
   DietType,
@@ -139,8 +140,7 @@ interface UserSafetyContext {
   profileDefaultCity?: string;
   profileBudgetPaise?: number | null;
   profileMaxSpice?: number;
-  defaultAddressCoords?: Coordinates;
-  defaultAddressCity?: string;
+  defaultAddress?: DeliveryLocationAddress;
 }
 
 async function loadUserSafetyContext(
@@ -156,72 +156,24 @@ async function loadUserSafetyContext(
     listAddressesByUserId(pool, userId)
   ]);
 
-  const defaultAddr = addresses.find((a) => a.is_default) ?? addresses[0];
+  const defaultAddr = addresses.find((a) => a.is_default);
 
   return {
-    ...(profile ? { profileDiet: profile.diet } : {}),
-    profileAllergens: profile ? profile.allergens : [],
+    ...(profile?.diet != null ? { profileDiet: profile.diet } : {}),
+    profileAllergens: profile?.allergens ?? [],
     ...(profile?.default_city ? { profileDefaultCity: profile.default_city } : {}),
     ...(profile ? { profileBudgetPaise: profile.default_budget_paise } : {}),
-    ...(profile ? { profileMaxSpice: profile.max_spice_level } : {}),
+    ...(profile?.max_spice_level != null ? { profileMaxSpice: profile.max_spice_level } : {}),
     ...(defaultAddr
       ? {
-          defaultAddressCoords: { lat: defaultAddr.lat, lng: defaultAddr.lng },
-          defaultAddressCity: defaultAddr.city
+          defaultAddress: {
+            lat: defaultAddr.lat,
+            lng: defaultAddr.lng,
+            city: defaultAddr.city
+          }
         }
       : {})
   };
-}
-
-function resolveDestinationCoordinates(options: {
-  lat?: number;
-  lng?: number;
-  requestedCity?: string;
-  userCtx: UserSafetyContext;
-  requireCoordinates: boolean;
-}): Coordinates | undefined {
-  if (options.lat !== undefined || options.lng !== undefined) {
-    if (options.lat === undefined || options.lng === undefined) {
-      throw new CatalogValidationError(400, 'Both lat and lng must be provided together');
-    }
-    const coords = { lat: options.lat, lng: options.lng };
-    try {
-      validateCoordinates(coords, 'destination coordinates');
-    } catch (err) {
-      throw new CatalogValidationError(400, err instanceof Error ? err.message : 'Invalid coordinates');
-    }
-    return coords;
-  }
-
-  if (options.userCtx.defaultAddressCoords) {
-    const matchesRequestedCity =
-      !options.requestedCity ||
-      options.userCtx.defaultAddressCity?.toLowerCase() === options.requestedCity.trim().toLowerCase();
-    if (matchesRequestedCity) {
-      return options.userCtx.defaultAddressCoords;
-    }
-  }
-
-  const cityForFallback = options.requestedCity ?? options.userCtx.profileDefaultCity;
-  if (cityForFallback !== undefined) {
-    const center = resolveCityCenter(cityForFallback);
-    if (!center) {
-      throw new CatalogValidationError(
-        400,
-        `Unsupported city '${cityForFallback}'. Supported cities: Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune`
-      );
-    }
-    return center;
-  }
-
-  if (options.requireCoordinates) {
-    throw new CatalogValidationError(
-      400,
-      'Destination coordinates (lat/lng), a saved default address, or a supported city is required for ETA calculation'
-    );
-  }
-
-  return undefined;
 }
 
 export interface SearchRestaurantsInput {
@@ -249,10 +201,21 @@ export interface SearchRestaurantsInput {
   now?: Date;
 }
 
+export interface PublicSearchLocation {
+  resolved: boolean;
+  source?: 'explicit_coordinates' | 'explicit_city' | 'default_address' | 'profile_city';
+  city?: string;
+}
+
+export interface SearchRestaurantsResult {
+  restaurants: RestaurantDTO[];
+  location: PublicSearchLocation;
+}
+
 export async function searchRestaurants(
   pool: Pool,
   input: SearchRestaurantsInput = {}
-): Promise<RestaurantDTO[]> {
+): Promise<SearchRestaurantsResult> {
   const now = input.now ?? new Date();
   const userCtx = await loadUserSafetyContext(pool, input.userId);
 
@@ -282,24 +245,48 @@ export async function searchRestaurants(
     input.maxSpiceLevel
   );
 
-  const effectiveCity = input.city ?? userCtx.profileDefaultCity;
   const needsEta = input.maxEtaMinutes !== undefined || input.sortBy === 'eta';
 
-  const destinationCoords = resolveDestinationCoordinates({
+  if (input.lat !== undefined || input.lng !== undefined) {
+    if (input.lat === undefined || input.lng === undefined) {
+      throw new CatalogValidationError(400, 'Both lat and lng must be provided together');
+    }
+    try {
+      validateCoordinates({ lat: input.lat, lng: input.lng }, 'destination coordinates');
+    } catch (err) {
+      throw new CatalogValidationError(
+        400,
+        err instanceof Error ? err.message : 'Invalid coordinates'
+      );
+    }
+  }
+
+  const location = resolveDeliveryLocation({
     ...(input.lat !== undefined ? { lat: input.lat } : {}),
     ...(input.lng !== undefined ? { lng: input.lng } : {}),
-    ...(effectiveCity !== undefined ? { requestedCity: effectiveCity } : {}),
-    userCtx,
+    ...(input.city !== undefined ? { requestedCity: input.city } : {}),
+    ...(userCtx.profileDefaultCity !== undefined
+      ? { profileCity: userCtx.profileDefaultCity }
+      : {}),
+    ...(userCtx.defaultAddress !== undefined ? { defaultAddress: userCtx.defaultAddress } : {}),
     requireCoordinates: needsEta
   });
 
-  // Validate unsupported city explicitly even when ETA wasn't requested if city was given
-  if (effectiveCity !== undefined && !resolveCityCenter(effectiveCity)) {
+  if (location.unsupportedCity !== undefined) {
     throw new CatalogValidationError(
       400,
-      `Unsupported city '${effectiveCity}'. Supported cities: Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune`
+      `Unsupported city '${location.unsupportedCity}'. Supported cities: ${SUPPORTED_CITIES.join(', ')}`
     );
   }
+  if (location.locationRequired) {
+    throw new CatalogValidationError(
+      400,
+      'A delivery city, saved address, or coordinates are required for ETA-based search'
+    );
+  }
+
+  const effectiveCity = location.city;
+  const destinationCoords = location.coordinates;
 
   const includeClosed = input.includeClosed === true || input.isOpen === false;
   const limit = input.limit ?? 20;
@@ -356,7 +343,17 @@ export async function searchRestaurants(
     );
   }
 
-  return results.slice(offset, offset + limit);
+  const restaurants = results.slice(offset, offset + limit);
+  const publicLocation: PublicSearchLocation = {
+    resolved: location.coordinates !== undefined
+  };
+  if (location.source !== undefined) {
+    publicLocation.source = location.source;
+  }
+  if (location.city !== undefined) {
+    publicLocation.city = location.city;
+  }
+  return { restaurants, location: publicLocation };
 }
 
 export async function getRestaurantById(
@@ -437,13 +434,29 @@ export async function getRestaurantMenu(
   }
 
   const userCtx = await loadUserSafetyContext(pool, input.userId);
-  const destinationCoords = resolveDestinationCoordinates({
+  if (input.lat !== undefined || input.lng !== undefined) {
+    if (input.lat === undefined || input.lng === undefined) {
+      throw new CatalogValidationError(400, 'Both lat and lng must be provided together');
+    }
+    try {
+      validateCoordinates({ lat: input.lat, lng: input.lng }, 'destination coordinates');
+    } catch (err) {
+      throw new CatalogValidationError(
+        400,
+        err instanceof Error ? err.message : 'Invalid coordinates'
+      );
+    }
+  }
+  const location = resolveDeliveryLocation({
     ...(input.lat !== undefined ? { lat: input.lat } : {}),
     ...(input.lng !== undefined ? { lng: input.lng } : {}),
-    requestedCity: row.city,
-    userCtx,
+    ...(userCtx.profileDefaultCity !== undefined
+      ? { profileCity: userCtx.profileDefaultCity }
+      : {}),
+    ...(userCtx.defaultAddress !== undefined ? { defaultAddress: userCtx.defaultAddress } : {}),
     requireCoordinates: false
   });
+  const destinationCoords = location.coordinates;
 
   const restaurant = toRestaurantDTO(row, input.now ?? new Date(), destinationCoords);
   const dishes = await searchDishes(pool, { ...input, restaurantId });

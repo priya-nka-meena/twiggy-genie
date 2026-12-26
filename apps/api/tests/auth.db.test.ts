@@ -233,6 +233,310 @@ describe.skipIf(!testDbUrl)('auth, profile, addresses & eval token integration',
     ).toBe(404);
   });
 
+  it('stores unset preferences as null and supports clearing them explicitly', async () => {
+    const app = createApp(pool);
+    const signupRes = await request(app).post('/api/auth/signup').send({
+      email: `prefs-${Date.now()}@example.com`,
+      password: 'StrongPassword123!',
+      full_name: 'Preference User'
+    });
+    expect(signupRes.status).toBe(201);
+    createdUserIds.push(signupRes.body.user.id as string);
+    const token = signupRes.body.token as string;
+
+    const initial = await request(app).get('/api/profile').set('Authorization', `Bearer ${token}`);
+    expect(initial.status).toBe(200);
+    expect(initial.body.profile.diet).toBeNull();
+    expect(initial.body.profile.allergens).toBeNull();
+    expect(initial.body.profile.default_budget_paise).toBeNull();
+    expect(initial.body.profile.max_spice_level).toBeNull();
+
+    const setPrefs = await request(app)
+      .patch('/api/profile')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        diet: 'veg',
+        allergens: ['peanut'],
+        default_budget_paise: 30000,
+        max_spice_level: 2
+      });
+    expect(setPrefs.status).toBe(200);
+    expect(setPrefs.body.profile.diet).toBe('veg');
+    expect(setPrefs.body.profile.allergens).toEqual(['peanut']);
+    expect(setPrefs.body.profile.default_budget_paise).toBe(30000);
+    expect(setPrefs.body.profile.max_spice_level).toBe(2);
+
+    const clearPrefs = await request(app)
+      .patch('/api/profile')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        diet: null,
+        allergens: null,
+        default_budget_paise: null,
+        max_spice_level: null
+      });
+    expect(clearPrefs.status).toBe(200);
+    expect(clearPrefs.body.profile.diet).toBeNull();
+    expect(clearPrefs.body.profile.allergens).toBeNull();
+    expect(clearPrefs.body.profile.default_budget_paise).toBeNull();
+    expect(clearPrefs.body.profile.max_spice_level).toBeNull();
+  });
+
+  it('resolves saved delivery location from default address then profile city', async () => {
+    const app = createApp(pool);
+
+    const userARes = await request(app).post('/api/auth/signup').send({
+      email: `loc-a-${Date.now()}@example.com`,
+      password: 'StrongPassword123!',
+      full_name: 'Location User A',
+      default_city: 'Mumbai'
+    });
+    expect(userARes.status).toBe(201);
+    createdUserIds.push(userARes.body.user.id as string);
+    const tokenA = userARes.body.token as string;
+
+    const profileOnly = await request(app)
+      .get('/api/profile/delivery-location')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(profileOnly.status).toBe(200);
+    expect(profileOnly.body.location).toEqual({
+      resolved: true,
+      source: 'profile_city',
+      city: 'Mumbai',
+      has_coordinates: true
+    });
+
+    const home = await request(app)
+      .post('/api/addresses')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        label: 'Home',
+        address_line: '1 Residency Road',
+        city: 'Bengaluru',
+        lat: 12.9716,
+        lng: 77.5946
+      });
+    expect(home.status).toBe(201);
+    expect(home.body.address.is_default).toBe(true);
+
+    const withAddress = await request(app)
+      .get('/api/profile/delivery-location')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(withAddress.body.location).toEqual({
+      resolved: true,
+      source: 'default_address',
+      city: 'Bengaluru',
+      has_coordinates: true
+    });
+
+    const work = await request(app)
+      .post('/api/addresses')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        label: 'Work',
+        address_line: '2 Connaught Place',
+        city: 'Delhi',
+        lat: 28.6139,
+        lng: 77.209,
+        is_default: false
+      });
+    expect(work.status).toBe(201);
+    expect(work.body.address.is_default).toBe(false);
+
+    const makeDefault = await request(app)
+      .patch(`/api/addresses/${work.body.address.id}`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ is_default: true });
+    expect(makeDefault.status).toBe(200);
+
+    const afterUpdate = await request(app)
+      .get('/api/profile/delivery-location')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(afterUpdate.body.location).toEqual({
+      resolved: true,
+      source: 'default_address',
+      city: 'Delhi',
+      has_coordinates: true
+    });
+
+    const userBRes = await request(app).post('/api/auth/signup').send({
+      email: `loc-b-${Date.now()}@example.com`,
+      password: 'StrongPassword123!',
+      full_name: 'Location User B'
+    });
+    expect(userBRes.status).toBe(201);
+    createdUserIds.push(userBRes.body.user.id as string);
+    const tokenB = userBRes.body.token as string;
+
+    const bAddr1 = await request(app)
+      .post('/api/addresses')
+      .set('Authorization', `Bearer ${tokenB}`)
+      .send({
+        label: 'First',
+        address_line: '3 Linking Road',
+        city: 'Mumbai',
+        lat: 19.076,
+        lng: 72.8777
+      });
+    expect(bAddr1.status).toBe(201);
+    const bAddr2 = await request(app)
+      .post('/api/addresses')
+      .set('Authorization', `Bearer ${tokenB}`)
+      .send({
+        label: 'Second',
+        address_line: '4 Marine Drive',
+        city: 'Mumbai',
+        lat: 18.943,
+        lng: 72.823,
+        is_default: false
+      });
+    expect(bAddr2.status).toBe(201);
+
+    const clearDefault = await request(app)
+      .patch(`/api/addresses/${bAddr1.body.address.id}`)
+      .set('Authorization', `Bearer ${tokenB}`)
+      .send({ is_default: false });
+    expect(clearDefault.status).toBe(200);
+
+    const noDefault = await request(app)
+      .get('/api/profile/delivery-location')
+      .set('Authorization', `Bearer ${tokenB}`);
+    expect(noDefault.status).toBe(200);
+    expect(noDefault.body.location).toEqual({
+      resolved: false,
+      source: null,
+      city: null,
+      has_coordinates: false
+    });
+
+    const userCRes = await request(app).post('/api/auth/signup').send({
+      email: `loc-c-${Date.now()}@example.com`,
+      password: 'StrongPassword123!',
+      full_name: 'Location User C',
+      default_city: 'Hyderabad'
+    });
+    expect(userCRes.status).toBe(201);
+    createdUserIds.push(userCRes.body.user.id as string);
+    const tokenC = userCRes.body.token as string;
+
+    const cAddr1 = await request(app)
+      .post('/api/addresses')
+      .set('Authorization', `Bearer ${tokenC}`)
+      .send({
+        label: 'First',
+        address_line: '5 Road 1',
+        city: 'Mumbai',
+        lat: 19.076,
+        lng: 72.8777
+      });
+    expect(cAddr1.status).toBe(201);
+    const cAddr2 = await request(app)
+      .post('/api/addresses')
+      .set('Authorization', `Bearer ${tokenC}`)
+      .send({
+        label: 'Second',
+        address_line: '6 Road 2',
+        city: 'Pune',
+        lat: 18.5204,
+        lng: 73.8567,
+        is_default: false
+      });
+    expect(cAddr2.status).toBe(201);
+
+    const clearCDefault = await request(app)
+      .patch(`/api/addresses/${cAddr1.body.address.id}`)
+      .set('Authorization', `Bearer ${tokenC}`)
+      .send({ is_default: false });
+    expect(clearCDefault.status).toBe(200);
+
+    const profileCityFallback = await request(app)
+      .get('/api/profile/delivery-location')
+      .set('Authorization', `Bearer ${tokenC}`);
+    expect(profileCityFallback.status).toBe(200);
+    expect(profileCityFallback.body.location).toEqual({
+      resolved: true,
+      source: 'profile_city',
+      city: 'Hyderabad',
+      has_coordinates: true
+    });
+  });
+
+  it('geocodes human-readable addresses server-side and resolves delivery location', async () => {
+    const geocoder = {
+      geocode: async () => ({
+        lat: 12.9352,
+        lng: 77.6245,
+        formatted_address: '1 Residency Road, Bengaluru, India',
+        city: 'Bengaluru'
+      })
+    };
+    const app = createApp(pool, { addressGeocoder: geocoder });
+
+    const signupRes = await request(app).post('/api/auth/signup').send({
+      email: `geo-${Date.now()}@example.com`,
+      password: 'StrongPassword123!',
+      full_name: 'Geo User'
+    });
+    expect(signupRes.status).toBe(201);
+    createdUserIds.push(signupRes.body.user.id as string);
+    const token = signupRes.body.token as string;
+
+    const resolved = await request(app)
+      .post('/api/addresses/resolve')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ label: 'Home', city: 'Bengaluru', address_line: '1 Residency Road' });
+    expect(resolved.status).toBe(200);
+    expect(resolved.body.address.formatted_address).toBe('1 Residency Road, Bengaluru, India');
+    expect(resolved.body.address.lat).toBeUndefined();
+    expect(resolved.body.address.lng).toBeUndefined();
+
+    const created = await request(app)
+      .post('/api/addresses')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ label: 'Home', city: 'Bengaluru', address_line: '1 Residency Road' });
+    expect(created.status).toBe(201);
+    expect(created.body.address.lat).toBe(12.9352);
+    expect(created.body.address.lng).toBe(77.6245);
+    expect(created.body.address.is_default).toBe(true);
+
+    const location = await request(app)
+      .get('/api/profile/delivery-location')
+      .set('Authorization', `Bearer ${token}`);
+    expect(location.body.location).toEqual({
+      resolved: true,
+      source: 'default_address',
+      city: 'Bengaluru',
+      has_coordinates: true
+    });
+  });
+
+  it('returns a clear error when an address cannot be geocoded', async () => {
+    const app = createApp(pool, {
+      addressGeocoder: {
+        geocode: async () => {
+          const { AddressGeocodingError } = await import('../src/modules/addresses/geocoding.js');
+          throw new AddressGeocodingError('ADDRESS_NOT_FOUND', 'We could not locate that address. Please check the address and city.', 422);
+        }
+      }
+    });
+
+    const signupRes = await request(app).post('/api/auth/signup').send({
+      email: `geo-fail-${Date.now()}@example.com`,
+      password: 'StrongPassword123!',
+      full_name: 'Geo Fail User'
+    });
+    expect(signupRes.status).toBe(201);
+    createdUserIds.push(signupRes.body.user.id as string);
+    const token = signupRes.body.token as string;
+
+    const created = await request(app)
+      .post('/api/addresses')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ label: 'Home', city: 'Bengaluru', address_line: 'Nowhere Road' });
+    expect(created.status).toBe(422);
+    expect(created.body.code).toBe('ADDRESS_NOT_FOUND');
+  });
+
   it('issues evaluation tokens with diet, allergens, city, and budget and authenticates /api/profile', async () => {
     const app = createApp(pool);
 

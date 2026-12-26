@@ -1,11 +1,12 @@
-from typing import TYPE_CHECKING, Annotated, Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional, TypedDict
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from twiggy_mcp.api_client import CommerceApiClient, CommerceApiError
+from twiggy_mcp.tools.common import post_json, without_coordinates
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -29,9 +30,30 @@ READ_ONLY_ANNOTATIONS = ToolAnnotations(
 )
 
 
+class DeliveryLocationPayload(BaseModel):
+    resolved: bool
+    source: Optional[str]
+    city: Optional[str]
+    has_coordinates: bool
+
+
+class GetDeliveryLocationOutput(BaseModel):
+    location: DeliveryLocationPayload
+
+
+class ListAddressesOutput(TypedDict):
+    addresses: list[dict[str, Any]]
+    count: int
+
+
+class ResolveAddressOutput(TypedDict):
+    address: dict[str, Any]
+
+
 class SearchRestaurantsOutput(TypedDict):
     restaurants: list[dict[str, Any]]
     count: int
+    location: dict[str, Any]
 
 
 class GetMenuOutput(TypedDict):
@@ -91,6 +113,87 @@ async def _get_json(
 
 def register_read_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
     @mcp.tool(
+        name="get_delivery_location",
+        description=(
+            "Get the authenticated user's saved delivery-location context: their "
+            "default delivery address or supported profile city. Call this before "
+            "location-dependent searches such as 'near me' or ETA requests."
+        ),
+        annotations=READ_ONLY_ANNOTATIONS,
+    )
+    async def get_delivery_location() -> GetDeliveryLocationOutput:
+        token = _require_access_token()
+        return await _get_json(client, "/api/profile/delivery-location", access_token=token)
+
+    @mcp.tool(
+        name="get_profile_preferences",
+        description=(
+            "Get the authenticated user's saved food preferences: diet, allergens, "
+            "default city, budget, and maximum spice level. Preference fields are "
+            "null when unset; an empty allergens array means the user explicitly "
+            "selected no allergens."
+        ),
+        annotations=READ_ONLY_ANNOTATIONS,
+    )
+    async def get_profile_preferences() -> dict[str, Any]:
+        token = _require_access_token()
+        result = await _get_json(client, "/api/profile", access_token=token)
+        profile = result.get("profile") if isinstance(result, dict) else None
+        if not isinstance(profile, dict):
+            raise ToolError("PROFILE_UNAVAILABLE: profile response was invalid")
+        budget_paise = profile.get("default_budget_paise")
+        return {
+            "diet": profile.get("diet"),
+            "allergens": profile.get("allergens"),
+            "default_city": profile.get("default_city"),
+            "default_budget_paise": budget_paise,
+            "default_budget_inr": (budget_paise / 100) if isinstance(budget_paise, int) else None,
+            "max_spice_level": profile.get("max_spice_level"),
+        }
+
+    @mcp.tool(
+        name="list_addresses",
+        description=(
+            "List the authenticated user's saved delivery addresses. Returns address "
+            "labels, human-readable address lines, cities, and default flags; "
+            "coordinates are intentionally omitted."
+        ),
+        annotations=READ_ONLY_ANNOTATIONS,
+    )
+    async def list_addresses() -> ListAddressesOutput:
+        token = _require_access_token()
+        data = await _get_json(client, "/api/addresses", access_token=token)
+        addresses = data.get("addresses") if isinstance(data, dict) else []
+        if not isinstance(addresses, list):
+            addresses = []
+        public_addresses = [without_coordinates(address) for address in addresses]
+        count = data.get("count") if isinstance(data, dict) else None
+        return {
+            "addresses": public_addresses,
+            "count": count if isinstance(count, int) else len(public_addresses),
+        }
+
+    @mcp.tool(
+        name="resolve_address",
+        description=(
+            "Geocode and validate a human-readable delivery address without saving it. "
+            "Returns the interpreted address for user confirmation. Never ask the user "
+            "for latitude or longitude."
+        ),
+        annotations=READ_ONLY_ANNOTATIONS,
+    )
+    async def resolve_address(
+        address_line: Annotated[str, Field(min_length=1, max_length=300, description="Human-readable delivery address")],
+        city: Annotated[str, Field(min_length=1, max_length=80, description="City")],
+        label: Annotated[str | None, Field(max_length=60, description="Optional address label such as Home or Work")] = None,
+    ) -> ResolveAddressOutput:
+        token = _require_access_token()
+        body: dict[str, Any] = {"address_line": address_line, "city": city}
+        if label is not None:
+            body["label"] = label
+        return await post_json(client, "/api/addresses/resolve", access_token=token, json=body)
+
+    @mcp.tool(
         name="search_restaurants",
         description=(
             "Search Twiggy Genie restaurants. Returns restaurant DTOs including "
@@ -122,6 +225,10 @@ def register_read_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
         lng: Annotated[float | None, Field(ge=-180, le=180, description="Destination longitude for ETA")] = None,
         sort_by: Annotated[SortLiteral | None, Field(description="Sort by rating, price, or eta")] = None,
         q: Annotated[str | None, Field(description="Free-text restaurant search query")] = None,
+        include_closed: Annotated[
+            bool | None,
+            Field(description="Include closed restaurants only when the user explicitly asks"),
+        ] = None,
         limit: Annotated[int | None, Field(ge=1, le=120, description="Maximum restaurants to return")] = None,
         offset: Annotated[int | None, Field(ge=0, description="Pagination offset")] = None,
     ) -> SearchRestaurantsOutput:
@@ -142,6 +249,7 @@ def register_read_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
                 "lng": lng,
                 "sort_by": sort_by,
                 "q": q,
+                "include_closed": include_closed,
                 "limit": limit,
                 "offset": offset,
             }

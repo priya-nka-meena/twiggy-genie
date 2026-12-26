@@ -4,10 +4,18 @@ import { z } from 'zod';
 import { requireAuth } from '../../middleware/auth.middleware.js';
 import { AgentChatClient, AgentServiceError } from './agentClient.js';
 
+const orderApprovalSchema = z
+  .object({
+    preview_id: z.string().uuid(),
+    approval_id: z.string().uuid()
+  })
+  .strict();
+
 const chatTurnSchema = z
   .object({
     message: z.string().trim().min(1).max(4000),
-    conversation_id: z.string().uuid().optional()
+    conversation_id: z.string().uuid().optional(),
+    order_approval: orderApprovalSchema.optional()
   })
   .strict();
 
@@ -42,6 +50,9 @@ export function createChatRouter(pool: Pool, agentClient: AgentChatClient): Rout
         message: parsed.data.message,
         ...(parsed.data.conversation_id !== undefined
           ? { conversation_id: parsed.data.conversation_id }
+          : {}),
+        ...(parsed.data.order_approval !== undefined
+          ? { order_approval: parsed.data.order_approval }
           : {})
       });
       res.status(200).json(result);

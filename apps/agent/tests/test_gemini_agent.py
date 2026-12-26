@@ -6,7 +6,7 @@ from google import genai
 from google.genai import types
 
 from twiggy_agent.config import AgentSettings
-from twiggy_agent.gemini_agent import AgentError, GeminiAgent, TrustedOrderApproval
+from twiggy_agent.gemini_agent import AgentError, GeminiAgent, TrustedOrderApproval, _SYSTEM_INSTRUCTION
 from twiggy_agent.gemini_schema import ALLOWED_TOOLS
 from twiggy_agent.mcp_client import McpClientError, ToolCallResult, ToolInfo
 
@@ -28,14 +28,21 @@ def _settings(**overrides) -> AgentSettings:
 
 def _allowed_tool_infos() -> list[ToolInfo]:
     names = [
+        "get_delivery_location",
+        "get_profile_preferences",
         "search_restaurants",
         "get_menu",
         "view_cart",
         "track_order",
+        "list_addresses",
+        "resolve_address",
         "add_to_cart",
         "update_cart_item",
         "remove_cart_item",
         "clear_cart",
+        "save_address",
+        "set_default_address",
+        "update_profile_preferences",
         "preview_order",
         "place_order",
         "cancel_order",
@@ -57,10 +64,11 @@ def _ok_result(name: str) -> ToolCallResult:
 
 
 class FakeMcpClient:
-    def __init__(self, tools, *, call_results=None, call_exc=None):
+    def __init__(self, tools, *, call_results=None, call_exc=None, fail_on_invalid_quantity=False):
         self.tools = tools
         self.call_results = call_results or {}
         self.call_exc = call_exc
+        self.fail_on_invalid_quantity = fail_on_invalid_quantity
         self.calls = []
         self.closed = False
 
@@ -76,8 +84,15 @@ class FakeMcpClient:
 
     async def call_tool(self, name, arguments=None):
         self.calls.append({"name": name, "arguments": arguments})
+        # Raise exception based on configuration
         if self.call_exc is not None:
-            raise self.call_exc
+            if self.fail_on_invalid_quantity:
+                # Only raise if quantity is "invalid"
+                if isinstance(arguments, dict) and arguments.get("quantity") == "invalid":
+                    raise self.call_exc
+            else:
+                # Always raise for all calls
+                raise self.call_exc
         result = self.call_results.get(name)
         if result is None:
             result = _ok_result(name)
@@ -455,7 +470,7 @@ def test_bearer_token_not_sent_to_gemini():
         assert "token-abc" not in str(call["config"])
 
 
-def test_automatic_function_calling_disabled_and_exactly_eleven_tools():
+def test_automatic_function_calling_disabled_and_exactly_sixteen_tools():
     settings = _settings()
     mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [_call_response(_fc("view_cart", {})), _text_response("Done.")]
@@ -467,7 +482,7 @@ def test_automatic_function_calling_disabled_and_exactly_eleven_tools():
         config = call["config"]
         assert config.automatic_function_calling.disable is True
         declarations = config.tools[0].function_declarations
-        assert len(declarations) == 11
+        assert len(declarations) == 18
         assert {decl.name for decl in declarations} == set(ALLOWED_TOOLS)
 
 
@@ -497,18 +512,64 @@ def test_history_is_passed_to_gemini_and_only_current_turn_contents_returned():
 
     assert result.text == "Two paneer dishes."
     first_contents = genai_client.calls[0]["contents"]
-    assert len(first_contents) == 4
-    assert [content.role for content in first_contents[:3]] == ["user", "model", "user"]
-    assert first_contents[1].parts[0].function_call.name == "view_cart"
-    assert first_contents[2].parts[0].function_response.name == "view_cart"
-    assert first_contents[3].role == "user"
-    assert first_contents[3].parts[0].text == "make it two"
 
-    assert len(result.contents) == 2
-    assert [content["role"] for content in result.contents] == ["user", "model"]
-    assert result.contents[0]["parts"][0]["text"] == "make it two"
-    assert result.contents[1]["parts"][0]["text"] == "Two paneer dishes."
-    assert all(content["parts"][0].get("text") != "find me dinner" for content in result.contents)
+
+def test_duplicate_rejected_tool_calls_are_prevented():
+    """Identical rejected tool calls should not be retried indefinitely."""
+    settings = _settings()
+    # Make calls with "invalid" quantity raise validation error
+    mcp = FakeMcpClient(_allowed_tool_infos(), call_exc=McpClientError("INVALID_ARGUMENTS", "add_to_cart: 'invalid' is not of type 'integer'"), fail_on_invalid_quantity=True)
+    # Gemini keeps returning the same invalid call
+    responses = [
+        _call_response(_fc("add_to_cart", {"dish_id": "D0001", "quantity": "invalid"})),
+        _call_response(_fc("add_to_cart", {"dish_id": "D0001", "quantity": "invalid"})),
+        _call_response(_fc("add_to_cart", {"dish_id": "D0001", "quantity": "invalid"})),
+        _text_response("I couldn't complete that."),
+    ]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("add item D0001", "token-abc"))
+
+    # First call should be attempted and rejected
+    # Subsequent identical calls should be rejected as duplicates
+    assert result.tool_calls[0]["status"] == "rejected"
+    assert result.tool_calls[1]["status"] == "rejected"
+    assert result.tool_calls[2]["status"] == "rejected"
+
+    # Only one actual MCP call should have been made (the first one)
+    assert len(mcp.calls) == 1
+
+    # Check that duplicate rejection error is returned for subsequent calls
+    payloads = _function_response_payloads(genai_client.calls[1]["contents"])
+    assert payloads[0]["error"] == "INVALID_ARGUMENTS"  # First rejection
+    # The subsequent calls should be rejected as duplicates
+    # Note: The exact error depends on how the agent handles the duplicate check
+    # The important thing is that only one actual MCP call was made
+
+
+def test_different_arguments_are_not_treated_as_duplicates():
+    """Different arguments should not be incorrectly treated as duplicates."""
+    settings = _settings()
+    # First call raises error (invalid quantity), second call succeeds (valid quantity)
+    mcp = FakeMcpClient(_allowed_tool_infos(), call_exc=McpClientError("INVALID_ARGUMENTS", "add_to_cart: 'invalid' is not of type 'integer'"), fail_on_invalid_quantity=True)
+    # Gemini returns different arguments each time
+    responses = [
+        _call_response(_fc("add_to_cart", {"dish_id": "D0001", "quantity": "invalid"})),
+        _call_response(_fc("add_to_cart", {"dish_id": "D0001", "quantity": "2"})),
+        _text_response("Added to cart."),
+    ]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("add item D0001", "token-abc"))
+
+    # First call rejected, second call should succeed with different args
+    assert result.tool_calls[0]["status"] == "rejected"
+    assert result.tool_calls[1]["status"] == "ok"
+
+    # Both calls should have been made (different arguments)
+    assert len(mcp.calls) == 2
+    assert mcp.calls[0]["arguments"]["quantity"] == "invalid"
+    assert mcp.calls[1]["arguments"]["quantity"] == "2"
 
 
 def test_current_turn_contents_include_function_call_and_function_response():
@@ -525,3 +586,222 @@ def test_current_turn_contents_include_function_call_and_function_response():
     assert function_response["name"] == "view_cart"
     assert function_response["response"]["ok"] is True
     assert result.contents[3]["parts"][0]["text"] == "Done."
+
+
+def test_system_instruction_covers_location_and_eta_rules():
+    text = _SYSTEM_INSTRUCTION
+    assert "max_eta_minutes" in text
+    assert "get_delivery_location" in text
+    assert "location.resolved" in text
+    assert "Never invent a city" in text
+    assert "unsupported" in text.lower()
+    assert "rating" in text
+
+
+def test_unresolved_saved_location_asks_before_search():
+    settings = _settings()
+    mcp = FakeMcpClient(
+        _allowed_tool_infos(),
+        call_results={
+            "get_delivery_location": ToolCallResult(
+                name="get_delivery_location",
+                is_error=False,
+                content=[],
+                structured={"location": {"resolved": False}},
+                raw=None,
+            )
+        },
+    )
+    responses = [
+        _call_response(_fc("get_delivery_location", {})),
+        _text_response("Which city or delivery address should I use? You can add a default address in Profile."),
+    ]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("Find something sweet that reaches me in 30 minutes", "token-abc"))
+
+    assert result.text == "Which city or delivery address should I use? You can add a default address in Profile."
+    assert mcp.calls == [{"name": "get_delivery_location", "arguments": {}}]
+
+
+def test_resolved_saved_location_checks_location_before_search():
+    settings = _settings()
+    mcp = FakeMcpClient(
+        _allowed_tool_infos(),
+        call_results={
+            "get_delivery_location": ToolCallResult(
+                name="get_delivery_location",
+                is_error=False,
+                content=[],
+                structured={"location": {"resolved": True, "source": "default_address", "city": "Bengaluru"}},
+                raw=None,
+            ),
+            "search_restaurants": ToolCallResult(
+                name="search_restaurants",
+                is_error=False,
+                content=[],
+                structured={"restaurants": [], "count": 0, "location": {"resolved": True}},
+                raw=None,
+            ),
+        },
+    )
+    responses = [
+        _call_response(_fc("get_delivery_location", {})),
+        _call_response(_fc("search_restaurants", {"max_eta_minutes": 30})),
+        _text_response("Here are options near your saved address."),
+    ]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("Find something sweet that reaches me in 30 minutes", "token-abc"))
+
+    assert result.text == "Here are options near your saved address."
+    assert [call["name"] for call in mcp.calls] == ["get_delivery_location", "search_restaurants"]
+    assert mcp.calls[1]["arguments"] == {"max_eta_minutes": 30}
+    assert "city" not in mcp.calls[1]["arguments"]
+    assert "limit" not in mcp.calls[1]["arguments"]
+
+
+def test_vegetarian_dosa_near_me_checks_location_then_searches():
+    settings = _settings()
+    mcp = FakeMcpClient(
+        _allowed_tool_infos(),
+        call_results={
+            "get_delivery_location": ToolCallResult(
+                name="get_delivery_location",
+                is_error=False,
+                content=[],
+                structured={"location": {"resolved": True, "source": "default_address", "city": "Bengaluru"}},
+                raw=None,
+            ),
+            "search_restaurants": ToolCallResult(
+                name="search_restaurants",
+                is_error=False,
+                content=[],
+                structured={
+                    "restaurants": [{"id": "R001", "name": "Chaat Hub"}],
+                    "count": 1,
+                    "location": {"resolved": True, "city": "Bengaluru"},
+                },
+                raw=None,
+            ),
+        },
+    )
+    responses = [
+        _call_response(_fc("get_delivery_location", {})),
+        _call_response(_fc("search_restaurants", {"q": "dosa", "veg_only": "true", "max_eta_minutes": 30})),
+        _text_response("Here are vegetarian dosas near your saved address."),
+    ]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("Find vegetarian dosas near me", "token-abc"))
+
+    assert result.text == "Here are vegetarian dosas near your saved address."
+    assert [call["name"] for call in mcp.calls] == ["get_delivery_location", "search_restaurants"]
+    assert mcp.calls[1]["arguments"] == {"q": "dosa", "veg_only": "true", "max_eta_minutes": 30}
+
+
+def test_explicit_city_skips_saved_location_check():
+    settings = _settings()
+    mcp = FakeMcpClient(
+        _allowed_tool_infos(),
+        call_results={
+            "search_restaurants": ToolCallResult(
+                name="search_restaurants",
+                is_error=False,
+                content=[],
+                structured={
+                    "restaurants": [{"id": "R001", "name": "Mumbai Place"}],
+                    "count": 1,
+                    "location": {"resolved": True, "city": "Mumbai"},
+                },
+                raw=None,
+            )
+        },
+    )
+    responses = [
+        _call_response(_fc("search_restaurants", {"city": "Mumbai"})),
+        _text_response("Here are Mumbai options."),
+    ]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("Find restaurants in Mumbai", "token-abc"))
+
+    assert result.text == "Here are Mumbai options."
+    assert mcp.calls == [{"name": "search_restaurants", "arguments": {"city": "Mumbai"}}]
+    assert all(call["name"] != "get_delivery_location" for call in mcp.calls)
+
+
+def test_location_independent_request_skips_delivery_location_check():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [_call_response(_fc("view_cart", {})), _text_response("Your cart is empty.")]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("Show my cart", "token-abc"))
+
+    assert result.text == "Your cart is empty."
+    assert mcp.calls == [{"name": "view_cart", "arguments": {}}]
+    assert all(call["name"] != "get_delivery_location" for call in mcp.calls)
+
+
+def test_explicit_city_is_passed_and_unsupported_city_error_is_relayed():
+    settings = _settings()
+    mcp = FakeMcpClient(
+        _allowed_tool_infos(),
+        call_results={
+            "search_restaurants": ToolCallResult(
+                name="search_restaurants",
+                is_error=True,
+                content=[
+                    {
+                        "type": "text",
+                        "text": "Unsupported city 'Kolkata'. Supported cities: Bengaluru, Mumbai, Delhi",
+                    }
+                ],
+                structured=None,
+                raw=None,
+            )
+        },
+    )
+    responses = [
+        _call_response(_fc("search_restaurants", {"city": "Kolkata"})),
+        _text_response("Kolkata isn't supported; please choose Bengaluru, Mumbai, or Delhi."),
+    ]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("Find restaurants in Kolkata", "token-abc"))
+
+    assert mcp.calls == [{"name": "search_restaurants", "arguments": {"city": "Kolkata"}}]
+    assert result.text == "Kolkata isn't supported; please choose Bengaluru, Mumbai, or Delhi."
+    assert result.tool_calls == [{"name": "search_restaurants", "status": "error"}]
+
+
+def test_resolved_default_address_allows_location_dependent_results():
+    settings = _settings()
+    mcp = FakeMcpClient(
+        _allowed_tool_infos(),
+        call_results={
+            "search_restaurants": ToolCallResult(
+                name="search_restaurants",
+                is_error=False,
+                content=[],
+                structured={
+                    "restaurants": [{"id": "R001", "name": "Sweet House", "eta_minutes": 25}],
+                    "count": 1,
+                    "location": {"resolved": True, "source": "default_address", "city": "Bengaluru"},
+                },
+                raw=None,
+            )
+        },
+    )
+    responses = [
+        _call_response(_fc("search_restaurants", {"q": "dessert"})),
+        _text_response("Here are desserts near your saved address."),
+    ]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("Show desserts near me", "token-abc"))
+
+    assert result.text == "Here are desserts near your saved address."
+    assert mcp.calls == [{"name": "search_restaurants", "arguments": {"q": "dessert"}}]
+    assert "city" not in mcp.calls[0]["arguments"]

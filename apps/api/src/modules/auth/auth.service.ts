@@ -67,11 +67,11 @@ export async function signup(pool: Pool, input: SignupInput): Promise<AuthResult
 
       const profileRow = await insertUserProfile(client, {
         userId: userRow.id,
-        diet: input.diet ?? 'nonveg',
-        allergens: input.allergens ? Array.from(new Set(input.allergens)) : [],
+        diet: input.diet ?? null,
+        allergens: input.allergens ? Array.from(new Set(input.allergens)) : null,
         defaultCity: input.default_city ?? null,
         defaultBudgetPaise: input.default_budget_paise ?? null,
-        maxSpiceLevel: input.max_spice_level ?? 5
+        maxSpiceLevel: input.max_spice_level ?? null
       });
 
       const tokenRow = await insertAuthToken(client, {

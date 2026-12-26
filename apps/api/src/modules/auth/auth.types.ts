@@ -18,11 +18,11 @@ export interface UserDTO {
 
 export interface UserProfileDTO {
   user_id: string;
-  diet: DietType;
-  allergens: Allergen[];
+  diet: DietType | null;
+  allergens: Allergen[] | null;
   default_city: string | null;
   default_budget_paise: number | null;
-  max_spice_level: number;
+  max_spice_level: number | null;
   created_at: string;
   updated_at: string;
 }

@@ -89,7 +89,7 @@ export function createCatalogRouter(pool: Pool): Router {
         ...(q.exclude_allergens ?? [])
       ];
 
-      const restaurants = await searchRestaurants(pool, {
+      const result = await searchRestaurants(pool, {
         ...(req.auth?.userId !== undefined ? { userId: req.auth.userId } : {}),
         ...(q.city !== undefined ? { city: q.city } : {}),
         ...(q.cuisine !== undefined ? { cuisine: q.cuisine } : {}),
@@ -113,7 +113,11 @@ export function createCatalogRouter(pool: Pool): Router {
         ...(q.offset !== undefined ? { offset: q.offset } : {})
       });
 
-      res.json({ restaurants, count: restaurants.length });
+      res.json({
+        restaurants: result.restaurants,
+        count: result.restaurants.length,
+        location: result.location
+      });
     } catch (error) {
       if (error instanceof CatalogValidationError) {
         res.status(error.statusCode).json({ error: error.message });

@@ -65,11 +65,15 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
         user = AuthenticatedUser(make_access_token(token, subject))
         auth_context_var.set(user)
 
-    async def test_eleven_tools_registered_and_write_tools_not_read_only(self):
+    async def test_sixteen_tools_registered_and_write_tools_not_read_only(self):
         tools = {tool.name: tool for tool in await self.mcp.list_tools()}
         self.assertEqual(
             set(tools),
             {
+                "get_delivery_location",
+                "get_profile_preferences",
+                "list_addresses",
+                "resolve_address",
                 "search_restaurants",
                 "get_menu",
                 "view_cart",
@@ -78,6 +82,9 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
                 "update_cart_item",
                 "remove_cart_item",
                 "clear_cart",
+                "save_address",
+                "set_default_address",
+                "update_profile_preferences",
                 "preview_order",
                 "place_order",
                 "cancel_order",
@@ -88,14 +95,92 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
             "update_cart_item",
             "remove_cart_item",
             "clear_cart",
+            "save_address",
+            "set_default_address",
+            "update_profile_preferences",
             "preview_order",
             "place_order",
             "cancel_order",
         ):
             self.assertFalse(tools[name].annotations.read_only_hint, name)
             self.assertNotIn("user_id", tools[name].input_schema["properties"])
-        for name in ("search_restaurants", "get_menu", "view_cart", "track_order"):
+        for name in (
+            "get_delivery_location",
+            "get_profile_preferences",
+            "list_addresses",
+            "resolve_address",
+            "search_restaurants",
+            "get_menu",
+            "view_cart",
+            "track_order",
+        ):
             self.assertTrue(tools[name].annotations.read_only_hint, name)
+
+    async def test_update_profile_preferences_sets_diet_budget_and_spice(self):
+        profile = {"diet": "veg", "allergens": None, "default_budget_paise": 50000, "max_spice_level": 2}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json={"user": {"id": "user-1"}, "profile": profile})
+
+        self.handler = handler
+        self.set_auth("pref-token", "user-1")
+
+        result = await self.tool("update_profile_preferences").fn(
+            diet="veg", budget_inr=500, max_spice_level=2
+        )
+
+        self.assertEqual(result, {"profile": profile})
+        request = self.requests[0]
+        self.assertEqual(request.method, "PATCH")
+        self.assertEqual(request.url.path, "/api/profile")
+        self.assertEqual(request.headers["authorization"], "Bearer pref-token")
+        self.assertEqual(
+            json.loads(request.content),
+            {"diet": "veg", "default_budget_paise": 50000, "max_spice_level": 2},
+        )
+
+    async def test_update_profile_preferences_add_allergens_preserves_existing(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={"user": {"id": "user-1"}, "profile": {"allergens": ["dairy"]}},
+                )
+            return httpx.Response(
+                200,
+                json={"user": {"id": "user-1"}, "profile": {"allergens": ["dairy", "peanut"]}},
+            )
+
+        self.handler = handler
+        self.set_auth()
+
+        result = await self.tool("update_profile_preferences").fn(add_allergens=["peanut"])
+
+        self.assertEqual(result, {"profile": {"allergens": ["dairy", "peanut"]}})
+        self.assertEqual([request.method for request in self.requests], ["GET", "PATCH"])
+        self.assertEqual(self.requests[0].url.path, "/api/profile")
+        self.assertEqual(self.requests[1].url.path, "/api/profile")
+        self.assertEqual(json.loads(self.requests[1].content), {"allergens": ["dairy", "peanut"]})
+
+    async def test_update_profile_preferences_rejects_ambiguous_or_empty_updates(self):
+        tool = self.tool("update_profile_preferences")
+        self.set_auth()
+
+        with self.assertRaises(ToolError):
+            await tool.fn()
+        with self.assertRaises(ToolError):
+            await tool.fn(allergens=["peanut"], add_allergens=["soy"])
+        with self.assertRaises(ToolError):
+            await tool.fn(budget_inr=500, clear_budget=True)
+        with self.assertRaises(ToolError):
+            await tool.fn(max_spice_level=2, clear_max_spice=True)
+        with self.assertRaises(ToolError):
+            await tool.fn(budget_inr=10.105)
+        with self.assertRaises(ValidationError):
+            tool.fn_metadata.validate_arguments({"max_spice_level": 6})
+        self.assertEqual(self.requests, [])
 
     async def test_add_to_cart_valid_request(self):
         def handler(request: httpx.Request) -> httpx.Response:
@@ -312,6 +397,86 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("TIMEOUT", str(ctx.exception))
         self.assertEqual(len(self.requests), 3)
 
+    async def test_save_address_create_strips_coordinates_and_requires_confirm(self):
+        address = {
+            "id": CART_ITEM_ID,
+            "label": "Home",
+            "address_line": "1 Residency Road",
+            "city": "Bengaluru",
+            "lat": 12.9716,
+            "lng": 77.5946,
+            "is_default": True,
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(201, json={"address": address})
+
+        self.handler = handler
+        self.set_auth("addr-token", "user-11")
+
+        with self.assertRaises(ToolError):
+            await self.tool("save_address").fn(confirm=False, label="Home", city="Bengaluru", address_line="1 Residency Road")
+        self.assertEqual(len(self.requests), 0)
+
+        result = await self.tool("save_address").fn(
+            confirm=True,
+            label="Home",
+            city="Bengaluru",
+            address_line="1 Residency Road",
+            is_default=True,
+        )
+        self.assertEqual(result["address"]["label"], "Home")
+        self.assertNotIn("lat", result["address"])
+        self.assertNotIn("lng", result["address"])
+        request = self.requests[0]
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.url.path, "/api/addresses")
+        self.assertEqual(request.headers["authorization"], "Bearer addr-token")
+        self.assertEqual(
+            json.loads(request.content),
+            {
+                "label": "Home",
+                "city": "Bengaluru",
+                "address_line": "1 Residency Road",
+                "is_default": True,
+            },
+        )
+
+    async def test_save_address_update_uses_patch(self):
+        address = {"id": CART_ITEM_ID, "label": "Work", "is_default": False}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json={"address": address})
+
+        self.handler = handler
+        self.set_auth()
+
+        result = await self.tool("save_address").fn(confirm=True, address_id=CART_ITEM_ID, label="Work")
+        self.assertEqual(result["address"]["label"], "Work")
+        request = self.requests[0]
+        self.assertEqual(request.method, "PATCH")
+        self.assertEqual(request.url.path, f"/api/addresses/{CART_ITEM_ID}")
+        self.assertEqual(json.loads(request.content), {"label": "Work"})
+
+    async def test_set_default_address_patches_default_flag(self):
+        address = {"id": CART_ITEM_ID, "label": "College", "is_default": True}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json={"address": address})
+
+        self.handler = handler
+        self.set_auth()
+
+        result = await self.tool("set_default_address").fn(address_id=CART_ITEM_ID)
+        self.assertEqual(result["address"]["is_default"], True)
+        request = self.requests[0]
+        self.assertEqual(request.method, "PATCH")
+        self.assertEqual(request.url.path, f"/api/addresses/{CART_ITEM_ID}")
+        self.assertEqual(json.loads(request.content), {"is_default": True})
+
     async def test_preview_order_valid_and_no_local_pricing(self):
         preview = {
             "id": PREVIEW_ID,
@@ -496,6 +661,8 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
             ("update_cart_item", {"cart_item_id": CART_ITEM_ID, "quantity": 1}),
             ("remove_cart_item", {"cart_item_id": CART_ITEM_ID}),
             ("clear_cart", {}),
+            ("save_address", {"confirm": True, "label": "Home", "city": "Bengaluru", "address_line": "1 Residency Road"}),
+            ("set_default_address", {"address_id": CART_ITEM_ID}),
             ("preview_order", {}),
             ("place_order", {"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "confirm": True}),
             ("cancel_order", {"order_id": ORDER_ID}),

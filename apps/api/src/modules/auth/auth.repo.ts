@@ -15,11 +15,11 @@ export interface UserRow {
 
 export interface UserProfileRow {
   user_id: string;
-  diet: DietType;
-  allergens: Allergen[];
+  diet: DietType | null;
+  allergens: Allergen[] | null;
   default_city: string | null;
   default_budget_paise: number | null;
-  max_spice_level: number;
+  max_spice_level: number | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -104,11 +104,11 @@ export async function insertUserProfile(
   db: Queryable,
   input: {
     userId: string;
-    diet: DietType;
-    allergens: readonly Allergen[];
+    diet: DietType | null;
+    allergens: readonly Allergen[] | null;
     defaultCity: string | null;
     defaultBudgetPaise: number | null;
-    maxSpiceLevel: number;
+    maxSpiceLevel: number | null;
   }
 ): Promise<UserProfileRow> {
   const result = await db.query<UserProfileRow>(
@@ -121,7 +121,7 @@ export async function insertUserProfile(
     [
       input.userId,
       input.diet,
-      [...input.allergens],
+      input.allergens === null ? null : [...input.allergens],
       input.defaultCity,
       input.defaultBudgetPaise,
       input.maxSpiceLevel

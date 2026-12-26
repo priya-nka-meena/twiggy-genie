@@ -18,6 +18,8 @@ def _tool(name: str, schema: dict, description: str = "") -> SimpleNamespace:
 
 def _allowed_tools() -> list[SimpleNamespace]:
     return [
+        _tool("get_delivery_location", {"type": "object", "properties": {}, "required": []}, "Get delivery location"),
+        _tool("get_profile_preferences", {"type": "object", "properties": {}, "required": []}, "Get profile preferences"),
         _tool(
             "search_restaurants",
             {
@@ -59,6 +61,20 @@ def _allowed_tools() -> list[SimpleNamespace]:
             "Get menu",
         ),
         _tool("view_cart", {"type": "object", "properties": {}, "required": []}, "View cart"),
+        _tool("list_addresses", {"type": "object", "properties": {}, "required": []}, "List addresses"),
+        _tool(
+            "resolve_address",
+            {
+                "type": "object",
+                "properties": {
+                    "address_line": {"type": "string"},
+                    "city": {"type": "string"},
+                    "label": {"type": "string"},
+                },
+                "required": ["address_line", "city"],
+            },
+            "Resolve address",
+        ),
         _tool(
             "track_order",
             {
@@ -115,6 +131,49 @@ def _allowed_tools() -> list[SimpleNamespace]:
             "Remove cart item",
         ),
         _tool("clear_cart", {"type": "object", "properties": {}, "required": []}, "Clear cart"),
+        _tool(
+            "save_address",
+            {
+                "type": "object",
+                "properties": {
+                    "confirm": {"type": "boolean", "const": True},
+                    "address_id": {"type": "string"},
+                    "label": {"type": "string"},
+                    "city": {"type": "string"},
+                    "address_line": {"type": "string"},
+                    "is_default": {"type": "boolean"},
+                },
+                "required": ["confirm"],
+            },
+            "Save address",
+        ),
+        _tool(
+            "set_default_address",
+            {
+                "type": "object",
+                "properties": {"address_id": {"type": "string"}},
+                "required": ["address_id"],
+            },
+            "Set default address",
+        ),
+        _tool(
+            "update_profile_preferences",
+            {
+                "type": "object",
+                "properties": {
+                    "diet": {"anyOf": [{"type": "string", "enum": ["jain", "veg", "eggetarian", "nonveg"]}, {"type": "null"}], "default": None},
+                    "allergens": {"anyOf": [{"type": "array", "items": {"type": "string", "enum": ["dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut"]}}, {"type": "null"}], "default": None},
+                    "add_allergens": {"anyOf": [{"type": "array", "items": {"type": "string", "enum": ["dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut"]}}, {"type": "null"}], "default": None},
+                    "remove_allergens": {"anyOf": [{"type": "array", "items": {"type": "string", "enum": ["dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut"]}}, {"type": "null"}], "default": None},
+                    "budget_inr": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}], "default": None},
+                    "clear_budget": {"type": "boolean", "default": False},
+                    "max_spice_level": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 5}, {"type": "null"}], "default": None},
+                    "clear_max_spice": {"type": "boolean", "default": False},
+                },
+                "required": [],
+            },
+            "Update profile preferences",
+        ),
         _tool("preview_order", {"type": "object", "properties": {}, "required": []}, "Preview order"),
         _tool(
             "place_order",
@@ -148,10 +207,10 @@ def _allowed_tools() -> list[SimpleNamespace]:
     ]
 
 
-def test_exact_eleven_allowlist_and_order():
+def test_exact_sixteen_allowlist_and_order():
     declarations = build_function_declarations(_allowed_tools())
     assert [decl["name"] for decl in declarations] == list(ALLOWED_TOOLS)
-    assert len(declarations) == 11
+    assert len(declarations) == 18
 
 
 def test_unknown_tool_rejected():
@@ -252,6 +311,35 @@ def test_nullable_union_and_unsupported_keys():
     assert "format" in x["description"]
     assert "oneOf" in x["description"]
     assert "additionalProperties" in converted["description"]
+
+
+def test_nullable_anyof_union_preserves_types_and_enums():
+    boolean = _convert_schema(
+        {"anyOf": [{"type": "boolean"}, {"type": "null"}], "default": None, "description": "veg"}
+    )
+    assert boolean["type"] == "BOOLEAN"
+    assert boolean["nullable"] is True
+    assert "anyOf" not in boolean
+
+    enum = _convert_schema(
+        {"anyOf": [{"type": "string", "enum": ["veg", "jain"]}, {"type": "null"}], "default": None}
+    )
+    assert enum["type"] == "STRING"
+    assert enum["enum"] == ["veg", "jain"]
+    assert enum["nullable"] is True
+
+    array = _convert_schema(
+        {
+            "anyOf": [
+                {"type": "array", "items": {"type": "string", "enum": ["peanut"]}},
+                {"type": "null"},
+            ],
+            "default": None,
+        }
+    )
+    assert array["type"] == "ARRAY"
+    assert array["items"]["enum"] == ["peanut"]
+    assert array["nullable"] is True
 
 
 def test_convert_tool_rejects_unknown_directly():

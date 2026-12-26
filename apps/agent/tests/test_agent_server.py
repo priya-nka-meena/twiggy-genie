@@ -5,11 +5,14 @@ from dataclasses import asdict
 import pytest
 
 from twiggy_agent.config import AgentSettings
+from twiggy_agent.gemini_agent import TrustedOrderApproval
 from twiggy_agent.orchestrator import OrchestratorError, OrchestratorTurnResult
 from twiggy_agent.server import AgentTurnHandler, create_server
 
 
 CONVERSATION_ID = "00000000-0000-4000-8000-0000000000aa"
+PREVIEW_ID = "223e4567-e89b-42d3-a456-426614174000"
+APPROVAL_ID = "523e4567-e89b-42d3-a456-426614174000"
 SECRET = "internal-secret"
 TOKEN = "user-token"
 
@@ -160,7 +163,7 @@ def test_rejects_extra_body_keys_including_identity_and_approval():
     for body in (
         {"message": "hi", "user_id": "user-1"},
         {"message": "hi", "approval_id": "approval-1"},
-        {"message": "hi", "order_approval": {"approval_id": "a", "preview_id": "p"}},
+        {"message": "hi", "order_approval_extra": {"approval_id": "a", "preview_id": "p"}},
     ):
         status, payload = _run(
             handler.handle_turn(
@@ -171,6 +174,56 @@ def test_rejects_extra_body_keys_including_identity_and_approval():
         )
         assert status == 400
         assert payload["code"] == "INVALID_REQUEST"
+    assert orchestrator.calls == []
+
+
+def test_forwards_valid_order_approval_to_orchestrator():
+    orchestrator = FakeOrchestrator()
+    handler = _handler(orchestrator)
+
+    status, _ = _run(
+        handler.handle_turn(
+            authorization=f"Bearer {TOKEN}",
+            internal_secret=SECRET,
+            body=_body(
+                {
+                    "message": "Confirm and place the order.",
+                    "conversation_id": CONVERSATION_ID,
+                    "order_approval": {"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID},
+                }
+            ),
+        )
+    )
+
+    assert status == 200
+    approval = orchestrator.calls[0]["order_approval"]
+    assert isinstance(approval, TrustedOrderApproval)
+    assert approval.preview_id == PREVIEW_ID
+    assert approval.approval_id == APPROVAL_ID
+
+
+def test_rejects_malformed_order_approval_without_calling_orchestrator():
+    orchestrator = FakeOrchestrator()
+    handler = _handler(orchestrator)
+
+    cases = [
+        {"preview_id": PREVIEW_ID},
+        {"approval_id": APPROVAL_ID},
+        {"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "extra": "no"},
+        {"preview_id": "not-a-uuid", "approval_id": APPROVAL_ID},
+        {"preview_id": PREVIEW_ID, "approval_id": 123},
+        "not-an-object",
+    ]
+    for approval in cases:
+        status, payload = _run(
+            handler.handle_turn(
+                authorization=f"Bearer {TOKEN}",
+                internal_secret=SECRET,
+                body=_body({"message": "hi", "order_approval": approval}),
+            )
+        )
+        assert status == 400
+        assert payload["code"] == "INVALID_ARGUMENTS"
     assert orchestrator.calls == []
 
 

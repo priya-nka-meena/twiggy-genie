@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -8,6 +9,33 @@ import httpx2
 import jsonschema
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _expects_boolean(schema: Any) -> bool:
+    if not isinstance(schema, dict):
+        return False
+    schema_type = schema.get("type")
+    if schema_type == "boolean":
+        return True
+    if isinstance(schema_type, list):
+        non_null = [item for item in schema_type if item != "null"]
+        return len(non_null) == 1 and non_null[0] == "boolean" and "null" in schema_type
+    for key in ("anyOf", "oneOf"):
+        variants = schema.get(key)
+        if not isinstance(variants, list):
+            continue
+        non_null = [
+            variant
+            for variant in variants
+            if isinstance(variant, dict) and variant.get("type") != "null"
+        ]
+        has_null = any(isinstance(variant, dict) and variant.get("type") == "null" for variant in variants)
+        if has_null and len(non_null) == 1 and non_null[0].get("type") == "boolean":
+            return True
+    return False
 
 
 class McpClientError(Exception):
@@ -149,13 +177,73 @@ class McpToolClient:
         if not self._schemas:
             await self.list_tools()
 
+    def _coerce_arguments(self, schema: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
+        """Coerce string numbers to integers/floats based on schema type.
+
+        Only coerces when the schema EXCLUSIVELY allows numeric types.
+        Does NOT coerce for mixed-type unions like ["integer", "string"].
+        """
+        if not isinstance(schema, dict) or "properties" not in schema:
+            return arguments
+
+        properties = schema["properties"]
+        coerced = dict(arguments)
+
+        for key, value in arguments.items():
+            if key not in properties or not isinstance(value, str):
+                continue
+
+            prop_schema = properties[key]
+            prop_type = prop_schema.get("type")
+
+            # Handle nullable types (e.g., ["integer", "null"])
+            if isinstance(prop_type, list):
+                non_null = [t for t in prop_type if t != "null"]
+                # If there are multiple non-null types (e.g., ["integer", "string"]), do NOT coerce
+                if len(non_null) != 1:
+                    continue
+                prop_type = non_null[0]
+
+            # Only coerce if type is exclusively integer or number
+            if prop_type == "integer":
+                try:
+                    coerced[key] = int(value)
+                except ValueError:
+                    pass  # Keep original if conversion fails
+            elif prop_type == "number":
+                try:
+                    coerced[key] = float(value)
+                except ValueError:
+                    pass  # Keep original if conversion fails
+            elif _expects_boolean(prop_schema):
+                lowered = value.strip().lower()
+                if lowered == "true":
+                    coerced[key] = True
+                elif lowered == "false":
+                    coerced[key] = False
+
+        return coerced
+
     def _validate_arguments(self, name: str, schema: dict[str, Any], arguments: dict[str, Any]) -> None:
+        coerced = self._coerce_arguments(schema, arguments)
         try:
-            jsonschema.validate(instance=arguments, schema=schema)
+            jsonschema.validate(instance=coerced, schema=schema)
         except jsonschema.ValidationError as exc:
+            arg_path = ".".join(str(part) for part in exc.absolute_path) or "<root>"
+            arg_types = {key: type(value).__name__ for key, value in coerced.items()}
+            _LOGGER.debug(
+                "agent mcp_client argument validation failed: tool=%s path=%s error=%s arg_types=%s",
+                name,
+                arg_path,
+                exc.message,
+                arg_types,
+            )
             raise McpClientError("INVALID_ARGUMENTS", f"{name}: {exc.message}") from exc
         except jsonschema.SchemaError as exc:  # pragma: no cover - defensive
             raise McpClientError("INVALID_SCHEMA", f"{name}: {exc.message}") from exc
+        # Update arguments with coerced values for the actual tool call
+        arguments.clear()
+        arguments.update(coerced)
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> ToolCallResult:
         if not isinstance(name, str) or not name.strip():

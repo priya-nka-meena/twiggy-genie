@@ -48,4 +48,26 @@ describe('catalog search & menu validation (unit/HTTP)', () => {
     expect((await request(app).get('/api/restaurants/BAD/menu')).status).toBe(400);
     expect((await request(app).get('/api/restaurants/R999/menu')).status).toBe(404);
   });
+
+  it('reports unresolved location for anonymous search without city or coordinates', async () => {
+    const app = createApp(emptyPool);
+    const res = await request(app).get('/api/restaurants');
+    expect(res.status).toBe(200);
+    expect(res.body.location).toEqual({ resolved: false });
+  });
+
+  it('requires a resolvable destination for ETA-based search', async () => {
+    const app = createApp(emptyPool);
+    const res = await request(app).get('/api/restaurants?max_eta_minutes=30');
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/delivery city, saved address, or coordinates/i);
+  });
+
+  it('rejects unsupported requested cities with a clear error', async () => {
+    const app = createApp(emptyPool);
+    const res = await request(app).get('/api/restaurants?city=Kolkata');
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/Unsupported city 'Kolkata'/);
+    expect(res.body.error).toMatch(/Bengaluru/);
+  });
 });

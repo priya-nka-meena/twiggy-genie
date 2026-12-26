@@ -53,6 +53,7 @@ describe.skipIf(!testDbUrl)('order approvals PostgreSQL integration', () => {
     expect(res.status).toBe(201);
     const userId = res.body.user.id as string;
     createdUserIds.push(userId);
+    await pool.query(`UPDATE user_profiles SET default_city = 'Bengaluru' WHERE user_id = $1`, [userId]);
     return { token: res.body.token as string, userId };
   }
 

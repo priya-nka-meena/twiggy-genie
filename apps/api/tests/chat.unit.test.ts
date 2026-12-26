@@ -10,6 +10,8 @@ import {
 } from '../src/modules/chat/agentClient.js';
 
 const CONVERSATION_ID = '00000000-0000-4000-8000-0000000000aa';
+const PREVIEW_ID = '223e4567-e89b-42d3-a456-426614174000';
+const APPROVAL_ID = '523e4567-e89b-42d3-a456-426614174000';
 
 function emptyPool(): Pool {
   return {
@@ -105,6 +107,27 @@ describe('chat turn route', () => {
     });
   });
 
+  it('forwards a validated order approval to the agent', async () => {
+    const agentClient = new FakeAgentClient();
+    const app = makeApp(agentClient);
+
+    const res = await request(app)
+      .post('/api/chat/turn')
+      .set(auth())
+      .send({
+        message: 'Confirm and place the order.',
+        conversation_id: CONVERSATION_ID,
+        order_approval: { preview_id: PREVIEW_ID, approval_id: APPROVAL_ID }
+      });
+
+    expect(res.status).toBe(200);
+    expect(agentClient.calls[0]!.input).toEqual({
+      message: 'Confirm and place the order.',
+      conversation_id: CONVERSATION_ID,
+      order_approval: { preview_id: PREVIEW_ID, approval_id: APPROVAL_ID }
+    });
+  });
+
   it('rejects missing and invalid bearer tokens', async () => {
     const agentClient = new FakeAgentClient();
     const app = makeApp(agentClient, emptyPool());
@@ -130,6 +153,11 @@ describe('chat turn route', () => {
       { message: 'hi', user_id: 'user-1' },
       { message: 'hi', approval_id: 'approval-1' },
       { message: 'hi', order_approval: { approval_id: 'a', preview_id: 'p' } },
+      { message: 'hi', order_approval: { preview_id: PREVIEW_ID } },
+      {
+        message: 'hi',
+        order_approval: { preview_id: PREVIEW_ID, approval_id: APPROVAL_ID, extra: true }
+      },
       { message: 'hi', conversation_id: 'not-a-uuid' }
     ];
 

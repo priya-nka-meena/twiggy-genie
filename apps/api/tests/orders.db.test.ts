@@ -59,6 +59,7 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
     expect(res.status).toBe(201);
     const userId = res.body.user.id as string;
     createdUserIds.push(userId);
+    await pool.query(`UPDATE user_profiles SET default_city = 'Bengaluru' WHERE user_id = $1`, [userId]);
     return { token: res.body.token as string, userId };
   }
 
@@ -468,5 +469,81 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
 
     const userBOrders = await request(app).get('/api/orders').set(auth(userB.token));
     expect(userBOrders.body.orders).toEqual([]);
+  });
+
+  it('rejects order placement when no delivery address or supported profile city exists', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser();
+    await pool.query(`UPDATE user_profiles SET default_city = NULL WHERE user_id = $1`, [user.userId]);
+    const restaurantId = 'R9709';
+    const dishId = 'D9711';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 10000 });
+
+    await addToCart(app, user.token, dishId, 1);
+    const preview = await createPreview(app, user.token);
+    const approvalId = await approvePreview(app, user.token, preview.id);
+
+    const placed = await placeOrderReq(app, user.token, preview.id, approvalId);
+    expect(placed.status).toBe(400);
+    expect(placed.body.code).toBe('LOCATION_REQUIRED');
+
+    const orders = await request(app).get('/api/orders').set(auth(user.token));
+    expect(orders.body.orders).toEqual([]);
+    const cart = await getCart(app, user.token);
+    expect(cart.items).toHaveLength(1);
+  });
+
+  it('rejects order placement when only non-default addresses and no profile city exist', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser();
+    await pool.query(`UPDATE user_profiles SET default_city = NULL WHERE user_id = $1`, [user.userId]);
+    const restaurantId = 'R9712';
+    const dishId = 'D9714';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 10000 });
+
+    const firstAddress = await request(app)
+      .post('/api/addresses')
+      .set(auth(user.token))
+      .send({
+        label: 'First',
+        address_line: '7 Non Default Road',
+        city: 'Mumbai',
+        lat: 19.076,
+        lng: 72.8777
+      });
+    expect(firstAddress.status).toBe(201);
+    const secondAddress = await request(app)
+      .post('/api/addresses')
+      .set(auth(user.token))
+      .send({
+        label: 'Second',
+        address_line: '8 Non Default Road',
+        city: 'Pune',
+        lat: 18.5204,
+        lng: 73.8567,
+        is_default: false
+      });
+    expect(secondAddress.status).toBe(201);
+
+    const clearDefault = await request(app)
+      .patch(`/api/addresses/${firstAddress.body.address.id}`)
+      .set(auth(user.token))
+      .send({ is_default: false });
+    expect(clearDefault.status).toBe(200);
+
+    await addToCart(app, user.token, dishId, 1);
+    const preview = await createPreview(app, user.token);
+    const approvalId = await approvePreview(app, user.token, preview.id);
+
+    const placed = await placeOrderReq(app, user.token, preview.id, approvalId);
+    expect(placed.status).toBe(400);
+    expect(placed.body.code).toBe('LOCATION_REQUIRED');
+
+    const orders = await request(app).get('/api/orders').set(auth(user.token));
+    expect(orders.body.orders).toEqual([]);
+    const cart = await getCart(app, user.token);
+    expect(cart.items).toHaveLength(1);
   });
 });

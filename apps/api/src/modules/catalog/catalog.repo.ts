@@ -84,23 +84,44 @@ export async function findRestaurants(
     params.push(filter.priceBand);
     restaurantConditions.push(`r.price_band = $${params.length}`);
   }
-  if (filter.query !== undefined && filter.query.trim().length > 0) {
-    params.push(`%${filter.query.trim()}%`);
-    restaurantConditions.push(`(r.name ILIKE $${params.length} OR r.cuisine ILIKE $${params.length})`);
+  const dishFilter = {
+    ...(filter.diet !== undefined ? { diet: filter.diet } : {}),
+    ...(filter.excludedAllergens !== undefined
+      ? { excludedAllergens: filter.excludedAllergens }
+      : {}),
+    ...(filter.maxPricePaise !== undefined ? { maxPricePaise: filter.maxPricePaise } : {}),
+    ...(filter.maxSpice !== undefined ? { maxSpice: filter.maxSpice } : {})
+  };
+
+  const queryText = filter.query?.trim() ?? '';
+  const hasQuery = queryText.length > 0;
+  let queryIsDishTerm = false;
+  if (hasQuery) {
+    const probe = await pool.query<{ matches: boolean }>(
+      `SELECT EXISTS(SELECT 1 FROM dishes WHERE name ILIKE $1) AS matches`,
+      [`%${queryText}%`]
+    );
+    queryIsDishTerm = probe.rows[0]?.matches === true;
   }
 
-  const dishConditions = buildDishConditions(
-    {
-      ...(filter.diet !== undefined ? { diet: filter.diet } : {}),
-      ...(filter.excludedAllergens !== undefined
-        ? { excludedAllergens: filter.excludedAllergens }
-        : {}),
-      ...(filter.maxPricePaise !== undefined ? { maxPricePaise: filter.maxPricePaise } : {}),
-      ...(filter.maxSpice !== undefined ? { maxSpice: filter.maxSpice } : {})
-    },
-    params,
-    'd'
-  );
+  const joinDishFilter = queryIsDishTerm
+    ? { ...dishFilter, query: queryText }
+    : dishFilter;
+  const dishConditions = buildDishConditions(joinDishFilter, params, 'd');
+
+  if (hasQuery && !queryIsDishTerm) {
+    params.push(`%${queryText}%`);
+    const queryParam = `$${params.length}`;
+    const matchingDishConditions = buildDishConditions(dishFilter, params, 'dq');
+    const matchingDishWhere = [
+      'dq.restaurant_id = r.id',
+      `dq.name ILIKE ${queryParam}`,
+      ...matchingDishConditions
+    ].join(' AND ');
+    restaurantConditions.push(
+      `(r.name ILIKE ${queryParam} OR r.cuisine ILIKE ${queryParam} OR EXISTS (SELECT 1 FROM dishes dq WHERE ${matchingDishWhere}))`
+    );
+  }
 
   const allConditions = [...restaurantConditions, ...dishConditions];
   const whereClause = allConditions.length > 0 ? `WHERE ${allConditions.join(' AND ')}` : '';

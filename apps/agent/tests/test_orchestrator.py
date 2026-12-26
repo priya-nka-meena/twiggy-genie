@@ -15,6 +15,7 @@ TOKEN = "token-abc"
 CONVERSATION_ID = "00000000-0000-4000-8000-0000000000aa"
 OTHER_CONVERSATION_ID = "00000000-0000-4000-8000-0000000000bb"
 PREVIEW_ID = "223e4567-e89b-42d3-a456-426614174000"
+APPROVAL_ID = "523e4567-e89b-42d3-a456-426614174000"
 
 
 def _settings() -> AgentSettings:
@@ -269,6 +270,36 @@ def test_conversation_append_failure_surfaces_without_retry():
     assert len(append_calls) == 1
 
 
+def test_forwards_trusted_order_approval_to_agent():
+    conversation_client = FakeConversationClient(
+        {
+            CONVERSATION_ID: {
+                "conversation": {"id": CONVERSATION_ID, "title": None, "version": 1},
+                "messages": [],
+            }
+        }
+    )
+    agent = FakeAgent(_turn_result([_user_payload("Confirm and place the order."), _model_payload("Placing order.")]))
+    orchestrator = _make_orchestrator(agent, conversation_client)
+    approval = TrustedOrderApproval(approval_id=APPROVAL_ID, preview_id=PREVIEW_ID)
+
+    result = _run(
+        orchestrator.run_turn(
+            TOKEN,
+            "Confirm and place the order.",
+            conversation_id=CONVERSATION_ID,
+            order_approval=approval,
+        )
+    )
+
+    assert result.conversation_id == CONVERSATION_ID
+    forwarded = agent.calls[0]["order_approval"]
+    assert forwarded is approval
+    assert isinstance(forwarded, TrustedOrderApproval)
+    assert forwarded.preview_id == PREVIEW_ID
+    assert forwarded.approval_id == APPROVAL_ID
+
+
 def test_invalid_inputs_are_rejected_before_any_client_call():
     conversation_client = FakeConversationClient()
     agent = FakeAgent(_turn_result([_user_payload("hi"), _model_payload("hello")]))
@@ -369,14 +400,21 @@ class FakeMcpFactory:
 
 def _allowed_tool_infos() -> list[ToolInfo]:
     names = [
+        "get_delivery_location",
+        "get_profile_preferences",
         "search_restaurants",
         "get_menu",
         "view_cart",
         "track_order",
+        "list_addresses",
+        "resolve_address",
         "add_to_cart",
         "update_cart_item",
         "remove_cart_item",
         "clear_cart",
+        "save_address",
+        "set_default_address",
+        "update_profile_preferences",
         "preview_order",
         "place_order",
         "cancel_order",

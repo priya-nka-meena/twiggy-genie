@@ -122,14 +122,21 @@ def _settings() -> AgentSettings:
 
 def _allowed_tool_infos() -> list[ToolInfo]:
     names = [
+        "get_delivery_location",
+        "get_profile_preferences",
         "search_restaurants",
         "get_menu",
         "view_cart",
         "track_order",
+        "list_addresses",
+        "resolve_address",
         "add_to_cart",
         "update_cart_item",
         "remove_cart_item",
         "clear_cart",
+        "save_address",
+        "set_default_address",
+        "update_profile_preferences",
         "preview_order",
         "place_order",
         "cancel_order",

@@ -217,6 +217,281 @@ def test_argument_validation_and_unknown_tool():
     assert record["session"].calls == []
 
 
+def test_string_integer_coercion():
+    record: dict = {}
+    tools = _default_tools()
+
+    async def run():
+        async with _client(record, tools=tools, call_result=_default_call_result()) as client:
+            await client.list_tools()
+            # String numbers should be coerced to integers
+            result = await client.call_tool("add_to_cart", {"dish_id": "D0001", "quantity": "2"})
+            assert result.is_error is False
+
+    asyncio.run(run())
+    calls = record["session"].calls
+    assert calls[0]["arguments"]["quantity"] == 2  # Should be coerced to int
+    assert isinstance(calls[0]["arguments"]["quantity"], int)
+
+
+def test_string_number_coercion_for_float_fields():
+    record: dict = {}
+    tools = [
+        _tool(
+            "search_restaurants",
+            {
+                "type": "object",
+                "properties": {
+                    "city": {"type": "string"},
+                    "max_price_inr": {"type": "number", "minimum": 0},
+                },
+                "required": [],
+            },
+            "Search restaurants",
+        )
+    ]
+
+    async def run():
+        async with _client(record, tools=tools, call_result=_default_call_result()) as client:
+            await client.list_tools()
+            result = await client.call_tool("search_restaurants", {"city": "Pune", "max_price_inr": "10.5"})
+            assert result.is_error is False
+
+    asyncio.run(run())
+    calls = record["session"].calls
+    assert calls[0]["arguments"]["max_price_inr"] == 10.5
+    assert isinstance(calls[0]["arguments"]["max_price_inr"], float)
+
+
+def test_boolean_string_coercion_for_nullable_boolean_schema():
+    record: dict = {}
+    tools = [
+        _tool(
+            "search_restaurants",
+            {
+                "type": "object",
+                "properties": {
+                    "q": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None},
+                    "veg_only": {
+                        "anyOf": [{"type": "boolean"}, {"type": "null"}],
+                        "default": None,
+                    },
+                    "jain_friendly": {"type": "boolean"},
+                },
+                "required": [],
+            },
+            "Search restaurants",
+        )
+    ]
+
+    async def run():
+        async with _client(record, tools=tools, call_result=_default_call_result()) as client:
+            await client.list_tools()
+            result = await client.call_tool(
+                "search_restaurants",
+                {"q": "dosa", "veg_only": "true", "jain_friendly": "false"},
+            )
+            assert result.is_error is False
+
+    asyncio.run(run())
+    args = record["session"].calls[0]["arguments"]
+    assert args == {"q": "dosa", "veg_only": True, "jain_friendly": False}
+    assert isinstance(args["veg_only"], bool)
+    assert isinstance(args["jain_friendly"], bool)
+
+
+def test_boolean_optional_missing_and_explicit_false():
+    record: dict = {}
+    tools = [
+        _tool(
+            "search_restaurants",
+            {
+                "type": "object",
+                "properties": {
+                    "q": {"type": "string"},
+                    "veg_only": {
+                        "anyOf": [{"type": "boolean"}, {"type": "null"}],
+                        "default": None,
+                    },
+                },
+                "required": [],
+            },
+            "Search restaurants",
+        )
+    ]
+
+    async def run():
+        async with _client(record, tools=tools, call_result=_default_call_result()) as client:
+            await client.list_tools()
+            await client.call_tool("search_restaurants", {"q": "dosa"})
+            await client.call_tool("search_restaurants", {"q": "dosa", "veg_only": "false"})
+
+    asyncio.run(run())
+    calls = record["session"].calls
+    assert calls[0]["arguments"] == {"q": "dosa"}
+    assert calls[1]["arguments"] == {"q": "dosa", "veg_only": False}
+    assert isinstance(calls[1]["arguments"]["veg_only"], bool)
+
+
+def test_invalid_boolean_string_is_not_coerced():
+    record: dict = {}
+    tools = [
+        _tool(
+            "search_restaurants",
+            {
+                "type": "object",
+                "properties": {
+                    "veg_only": {
+                        "anyOf": [{"type": "boolean"}, {"type": "null"}],
+                        "default": None,
+                    },
+                },
+                "required": [],
+            },
+            "Search restaurants",
+        )
+    ]
+
+    async def run():
+        async with _client(record, tools=tools) as client:
+            await client.list_tools()
+            with pytest.raises(McpClientError) as exc:
+                await client.call_tool("search_restaurants", {"veg_only": "yes"})
+            assert exc.value.code == "INVALID_ARGUMENTS"
+
+    asyncio.run(run())
+    assert record["session"].calls == []
+
+
+def test_invalid_string_not_coerced():
+    record: dict = {}
+    tools = _default_tools()
+
+    async def run():
+        async with _client(record, tools=tools) as client:
+            await client.list_tools()
+            # Non-numeric strings should not be coerced and should fail validation
+            with pytest.raises(McpClientError) as exc:
+                await client.call_tool("add_to_cart", {"dish_id": "D0001", "quantity": "abc"})
+            assert exc.value.code == "INVALID_ARGUMENTS"
+
+    asyncio.run(run())
+    assert record["session"].calls == []
+
+
+def test_numeric_bounds_still_enforced_after_coercion():
+    record: dict = {}
+    tools = _default_tools()
+
+    async def run():
+        async with _client(record, tools=tools) as client:
+            await client.list_tools()
+            # Even after coercion, bounds should be enforced
+            with pytest.raises(McpClientError) as exc:
+                await client.call_tool("add_to_cart", {"dish_id": "D0001", "quantity": "25"})
+            assert exc.value.code == "INVALID_ARGUMENTS"
+            with pytest.raises(McpClientError) as exc:
+                await client.call_tool("add_to_cart", {"dish_id": "D0001", "quantity": "0"})
+            assert exc.value.code == "INVALID_ARGUMENTS"
+
+    asyncio.run(run())
+    assert record["session"].calls == []
+
+
+def test_nullable_integer_coercion():
+    record: dict = {}
+    tools = [
+        _tool(
+            "test_tool",
+            {
+                "type": "object",
+                "properties": {
+                    "value": {"type": ["integer", "null"]},
+                },
+                "required": [],
+            },
+            "Test tool",
+        )
+    ]
+
+    async def run():
+        async with _client(record, tools=tools, call_result=_default_call_result()) as client:
+            await client.list_tools()
+            result = await client.call_tool("test_tool", {"value": "42"})
+            assert result.is_error is False
+
+    asyncio.run(run())
+    calls = record["session"].calls
+    assert calls[0]["arguments"]["value"] == 42
+    assert isinstance(calls[0]["arguments"]["value"], int)
+
+
+def test_mixed_type_union_does_not_coerce():
+    """Mixed-type unions like ['integer', 'string'] should NOT coerce strings to numbers."""
+    record: dict = {}
+    tools = [
+        _tool(
+            "test_tool",
+            {
+                "type": "object",
+                "properties": {
+                    "value": {"type": ["integer", "string"]},
+                },
+                "required": [],
+            },
+            "Test tool",
+        )
+    ]
+
+    async def run():
+        async with _client(record, tools=tools, call_result=_default_call_result()) as client:
+            await client.list_tools()
+            # String "42" should remain a string, not be coerced to int
+            result = await client.call_tool("test_tool", {"value": "42"})
+            assert result.is_error is False
+
+    asyncio.run(run())
+    calls = record["session"].calls
+    # Should remain string, not coerced to int
+    assert calls[0]["arguments"]["value"] == "42"
+    assert isinstance(calls[0]["arguments"]["value"], str)
+
+
+def test_booleans_arrays_objects_not_coerced():
+    """Non-string types should never be coerced."""
+    record: dict = {}
+    tools = [
+        _tool(
+            "test_tool",
+            {
+                "type": "object",
+                "properties": {
+                    "flag": {"type": "boolean"},
+                    "items": {"type": "array", "items": {"type": "string"}},
+                    "obj": {"type": "object"},
+                },
+                "required": [],
+            },
+            "Test tool",
+        )
+    ]
+
+    async def run():
+        async with _client(record, tools=tools, call_result=_default_call_result()) as client:
+            await client.list_tools()
+            result = await client.call_tool(
+                "test_tool",
+                {"flag": True, "items": ["a", "b"], "obj": {"key": "value"}}
+            )
+            assert result.is_error is False
+
+    asyncio.run(run())
+    calls = record["session"].calls
+    assert calls[0]["arguments"]["flag"] is True
+    assert calls[0]["arguments"]["items"] == ["a", "b"]
+    assert calls[0]["arguments"]["obj"] == {"key": "value"}
+
+
 def test_timeout_and_connection_errors_do_not_leak_token():
     for exc, code in (
         (httpx2.TimeoutException("boom"), "TIMEOUT"),
