@@ -805,3 +805,71 @@ def test_resolved_default_address_allows_location_dependent_results():
     assert result.text == "Here are desserts near your saved address."
     assert mcp.calls == [{"name": "search_restaurants", "arguments": {"q": "dessert"}}]
     assert "city" not in mcp.calls[0]["arguments"]
+
+
+def test_saved_delhi_near_me_zero_result_does_not_repeat_identical_search():
+    settings = _settings()
+    mcp = FakeMcpClient(
+        _allowed_tool_infos(),
+        call_results={
+            "get_delivery_location": ToolCallResult(
+                name="get_delivery_location",
+                is_error=False,
+                content=[],
+                structured={
+                    "location": {
+                        "resolved": True,
+                        "source": "default_address",
+                        "city": "Delhi",
+                        "has_coordinates": True,
+                    }
+                },
+                raw=None,
+            ),
+            "search_restaurants": ToolCallResult(
+                name="search_restaurants",
+                is_error=False,
+                content=[],
+                structured={
+                    "restaurants": [],
+                    "count": 0,
+                    "location": {"resolved": True, "source": "default_address", "city": "Delhi"},
+                },
+                raw=None,
+            ),
+        },
+    )
+    responses = [
+        _call_response(_fc("get_delivery_location", {})),
+        _call_response(_fc("search_restaurants", {})),
+        _call_response(_fc("search_restaurants", {})),
+        _text_response("I couldn't find matching restaurants near your saved address."),
+    ]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("bro near to mee", "token-abc"))
+
+    assert result.text == "I couldn't find matching restaurants near your saved address."
+    assert [call["name"] for call in mcp.calls] == ["get_delivery_location", "search_restaurants"]
+    assert mcp.calls[1]["arguments"] == {}
+    assert result.tool_calls == [
+        {"name": "get_delivery_location", "status": "ok"},
+        {"name": "search_restaurants", "status": "ok"},
+        {"name": "search_restaurants", "status": "rejected"},
+    ]
+
+
+def test_gemini_runtime_error_includes_sanitized_detail():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [RuntimeError("Event loop is closed key=AIzaSySecret123")]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+
+    with pytest.raises(AgentError) as exc_info:
+        _run(agent.run("hello", "token-abc"))
+
+    assert exc_info.value.code == "GEMINI_ERROR"
+    assert "RuntimeError" in exc_info.value.message
+    assert "Event loop is closed" in exc_info.value.message
+    assert "AIzaSySecret123" not in exc_info.value.message
+    assert "[redacted]" in exc_info.value.message

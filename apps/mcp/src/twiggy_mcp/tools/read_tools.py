@@ -117,7 +117,9 @@ def register_read_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
         description=(
             "Get the authenticated user's saved delivery-location context: their "
             "default delivery address or supported profile city. Call this before "
-            "location-dependent searches such as 'near me' or ETA requests."
+            "location-dependent searches such as 'near me' or ETA requests. "
+            "Coordinates are intentionally not returned; omit city/lat/lng in "
+            "search_restaurants so the API uses the saved delivery address."
         ),
         annotations=READ_ONLY_ANNOTATIONS,
     )
@@ -197,7 +199,10 @@ def register_read_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
         name="search_restaurants",
         description=(
             "Search Twiggy Genie restaurants. Returns restaurant DTOs including "
-            "rating, price band, open status, and ETA fields when location is known."
+            "rating, price band, open status, and ETA fields when location is known. "
+            "For a saved default address or profile city, omit city/lat/lng so the "
+            "API resolves the delivery location server-side; pass location params "
+            "only when the user explicitly provides a different location."
         ),
         annotations=READ_ONLY_ANNOTATIONS,
     )
@@ -269,6 +274,9 @@ def register_read_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
             str,
             Field(pattern=RESTAURANT_ID_PATTERN, description="Restaurant ID such as R001"),
         ],
+        city: Annotated[str | None, Field(description="Delivery city for consistent distance/ETA")] = None,
+        lat: Annotated[float | None, Field(ge=-90, le=90, description="Destination latitude for distance/ETA")] = None,
+        lng: Annotated[float | None, Field(ge=-180, le=180, description="Destination longitude for distance/ETA")] = None,
         q: Annotated[str | None, Field(description="Free-text dish search query")] = None,
         diet: Annotated[
             DietLiteral | None,
@@ -294,6 +302,9 @@ def register_read_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
         token = _require_access_token()
         params = _clean_params(
             {
+                "city": city,
+                "lat": lat,
+                "lng": lng,
                 "q": q,
                 "diet": diet,
                 "veg_only": veg_only,

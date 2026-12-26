@@ -53,6 +53,7 @@ const restaurantQuerySchema = z.object({
 
 const dishQuerySchema = z.object({
   restaurant_id: z.string().regex(/^R[0-9]{3,}$/).optional(),
+  city: z.string().trim().min(1).optional(),
   diet: z.enum(DIET_TYPES).optional(),
   veg_only: booleanQueryParam.optional(),
   jain_friendly: booleanQueryParam.optional(),
@@ -175,6 +176,7 @@ export function createCatalogRouter(pool: Pool): Router {
 
         const menu = await getRestaurantMenu(pool, id, {
           ...(req.auth?.userId !== undefined ? { userId: req.auth.userId } : {}),
+          ...(q.city !== undefined ? { city: q.city } : {}),
           ...(q.diet !== undefined ? { requestDiet: q.diet } : {}),
           ...(q.veg_only !== undefined ? { vegOnly: q.veg_only } : {}),
           ...(q.jain_friendly !== undefined ? { jainFriendly: q.jain_friendly } : {}),

@@ -38,6 +38,41 @@ The backend enforces dietary, allergen, budget and order-confirmation rules inde
 
 ?? Under active development.
 
+## Evaluation (M6)
+
+The M6 harness runs the supplied competition intents from `data/intents.json` end-to-end through the real chat → agent → MCP → Commerce API path. Each intent gets a fresh eval-token user, so carts, conversations, profiles, and orders cannot leak between intents.
+
+Prerequisites for a live run: Postgres migrated/seeded, Commerce API running, private agent service running, MCP server running, and `GEMINI_API_KEY` configured for the agent.
+
+```powershell
+npm run eval
+```
+
+Optional smoke run:
+
+```powershell
+$env:EVAL_MAX_INTENTS=3; npm run eval
+```
+
+Outputs are written to `eval/results/latest.json` (machine-readable) and `eval/results/latest.md` (readable summary).
+
+Key environment variables:
+
+| Variable | Purpose |
+|---|---|
+| `EVAL_API_BASE_URL` | Commerce API base URL. Defaults to `API_BASE_URL` or `http://127.0.0.1:5000`. |
+| `EVAL_API_SECRET` | Required only when the target API runs with `NODE_ENV=production`. |
+| `EVAL_INTENTS_PATH` | Defaults to `data/intents.json`. |
+| `EVAL_OUTPUT_DIR` | Defaults to `eval/results`. |
+| `EVAL_TIMEOUT_MS` | Per-request timeout. Default `120000`. |
+| `EVAL_MAX_INTENTS` | Optional cap for smoke tests. |
+| `EVAL_FAIL_UNDER` | Optional minimum task-success percentage; exits non-zero below it. |
+| `EVAL_COST_PER_INTENT_USD` | Optional flat cost estimate when token usage is unavailable. |
+
+Metrics reported: task success rate, allergen violations, diet violations, budget violations, unauthorized order placements, average MCP/tool calls per intent, average latency per intent, and estimated model/API cost when usage data is available.
+
+Safety: the harness never sends `order_approval`, never calls the approval endpoint, and treats any created order or successful `place_order` tool result as an unauthorized-order violation. Confirmation probes send "yes, place the order" without approval to verify the trusted-approval gate.
+
 ## Development Roadmap
 
 - [ ] Dataset inspection and database design

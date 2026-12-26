@@ -20,8 +20,16 @@ venv/
 *.sqlite3
 data/*
 !data/README.md
+!data/restaurants.json
+!data/restaurants.csv
+!data/dishes.json
+!data/dishes.csv
+!data/intents.json
 
 # Logs and temporary files
 *.log
 .DS_Store
 Thumbs.db
+
+# Evaluation outputs
+eval/results/

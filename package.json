@@ -13,6 +13,7 @@
     "dev:api": "npm --workspace=apps/api run dev",
     "dev:web": "npm --workspace=apps/web run dev",
     "build:web": "npm --workspace=apps/web run build",
-    "lint:web": "npm --workspace=apps/web run lint"
+    "lint:web": "npm --workspace=apps/web run lint",
+    "eval": "npm --workspace=apps/api run eval"
   }
 }

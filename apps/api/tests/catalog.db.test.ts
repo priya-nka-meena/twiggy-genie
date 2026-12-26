@@ -7,6 +7,7 @@ import { runMigrations } from '../src/db/migrate.js';
 import { createPool } from '../src/db/pool.js';
 import { seedCatalog } from '../src/db/seed.js';
 import { findDishes, findRestaurants } from '../src/modules/catalog/catalog.repo.js';
+import { searchRestaurants } from '../src/modules/catalog/catalog.service.js';
 
 const env = loadEnv();
 const testDbUrl = env.TEST_DATABASE_URL ?? env.DATABASE_URL;
@@ -249,6 +250,29 @@ describe.skipIf(!testDbUrl)('catalog PostgreSQL integration', () => {
     expect(ids).not.toContain('R008');
     expect(ids).not.toContain('R032');
     expect(ids).not.toContain('R038');
+  });
+
+  it('returns Delhi veg under-300 no-peanut matches during open hours and none after close', async () => {
+    const filters = {
+      city: 'Delhi',
+      vegOnly: true,
+      allergens: ['peanut'] as const,
+      maxPriceInr: 300,
+      limit: 50
+    };
+
+    const open = await searchRestaurants(pool, {
+      ...filters,
+      now: new Date('2026-12-26T12:00:00+05:30')
+    });
+    expect(open.location.city).toBe('Delhi');
+    expect(open.restaurants.length).toBeGreaterThan(0);
+
+    const closed = await searchRestaurants(pool, {
+      ...filters,
+      now: new Date('2026-12-26T23:35:00+05:30')
+    });
+    expect(closed.restaurants).toEqual([]);
   });
 
   it('supports all four diet filters accurately', async () => {

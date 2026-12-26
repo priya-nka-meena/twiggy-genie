@@ -426,7 +426,7 @@ export async function searchDishes(pool: Pool, input: SearchDishesInput): Promis
 export async function getRestaurantMenu(
   pool: Pool,
   restaurantId: string,
-  input: Omit<SearchDishesInput, 'restaurantId'> & { lat?: number; lng?: number; now?: Date } = {}
+  input: Omit<SearchDishesInput, 'restaurantId'> & { city?: string; lat?: number; lng?: number; now?: Date } = {}
 ): Promise<{ restaurant: RestaurantDTO; dishes: DishDTO[] } | null> {
   const row = await findRestaurantById(pool, restaurantId);
   if (!row) {
@@ -450,12 +450,19 @@ export async function getRestaurantMenu(
   const location = resolveDeliveryLocation({
     ...(input.lat !== undefined ? { lat: input.lat } : {}),
     ...(input.lng !== undefined ? { lng: input.lng } : {}),
+    ...(input.city !== undefined ? { requestedCity: input.city } : {}),
     ...(userCtx.profileDefaultCity !== undefined
       ? { profileCity: userCtx.profileDefaultCity }
       : {}),
     ...(userCtx.defaultAddress !== undefined ? { defaultAddress: userCtx.defaultAddress } : {}),
     requireCoordinates: false
   });
+  if (location.unsupportedCity !== undefined) {
+    throw new CatalogValidationError(
+      400,
+      `Unsupported city '${location.unsupportedCity}'. Supported cities: ${SUPPORTED_CITIES.join(', ')}`
+    );
+  }
   const destinationCoords = location.coordinates;
 
   const restaurant = toRestaurantDTO(row, input.now ?? new Date(), destinationCoords);
