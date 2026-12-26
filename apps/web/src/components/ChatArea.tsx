@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 import type { UiMessage } from '../lib/chat';
+import { MarkdownText } from './MarkdownText';
 import { ToolResultView } from './ToolResultView';
 
 const EXAMPLE_PROMPTS = [
@@ -47,7 +48,12 @@ function MessageBubble({
             : 'border border-zinc-200 bg-white text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100'
         }`}
       >
-        {message.text && <div className="whitespace-pre-wrap break-words">{message.text}</div>}
+        {message.text &&
+          (isUser ? (
+            <div className="whitespace-pre-wrap break-words">{message.text}</div>
+          ) : (
+            <MarkdownText text={message.text} />
+          ))}
         {message.toolCalls.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {message.toolCalls.map((call, index) => (
