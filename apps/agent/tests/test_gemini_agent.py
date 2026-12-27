@@ -2,11 +2,19 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+import httpx
 from google import genai
 from google.genai import types
 
 from twiggy_agent.config import AgentSettings
-from twiggy_agent.gemini_agent import AgentError, GeminiAgent, TrustedOrderApproval, _SYSTEM_INSTRUCTION
+from twiggy_agent.gemini_agent import (
+    AgentError,
+    GeminiAgent,
+    TrustedOrderApproval,
+    _SYSTEM_INSTRUCTION,
+    _exception_detail,
+    _is_transient_transport_error,
+)
 from twiggy_agent.gemini_schema import ALLOWED_TOOLS
 from twiggy_agent.mcp_client import McpClientError, ToolCallResult, ToolInfo
 
@@ -873,3 +881,172 @@ def test_gemini_runtime_error_includes_sanitized_detail():
     assert "Event loop is closed" in exc_info.value.message
     assert "AIzaSySecret123" not in exc_info.value.message
     assert "[redacted]" in exc_info.value.message
+
+
+def test_generate_prefers_sync_models_over_aio():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    sync_calls = []
+
+    def sync_generate_content(*, model, contents, config):
+        sync_calls.append(model)
+        return _text_response("Sync ok")
+
+    async def aio_generate_content(*, model, contents, config):
+        raise AssertionError("aio models should not be used")
+
+    genai_client = SimpleNamespace(
+        models=SimpleNamespace(generate_content=sync_generate_content),
+        aio=SimpleNamespace(models=SimpleNamespace(generate_content=aio_generate_content)),
+    )
+    agent = GeminiAgent(settings, genai_client=genai_client, mcp_client_factory=FakeMcpFactory(mcp))
+
+    result = _run(agent.run("hello", "token-abc"))
+
+    assert result.text == "Sync ok"
+    assert sync_calls == ["gemini-test"]
+    assert mcp.calls == []
+
+
+def test_transient_read_error_retries_once_and_succeeds():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [httpx.ReadError("read failed"), _text_response("Recovered.")]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("hello", "token-abc"))
+
+    assert result.text == "Recovered."
+    assert len(genai_client.calls) == 2
+    assert mcp.calls == []
+
+
+def test_transient_read_error_retry_limit_is_respected():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [
+        httpx.ReadError("first read failed"),
+        httpx.ReadError("second read failed"),
+        _text_response("unreachable"),
+    ]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+
+    with pytest.raises(AgentError) as exc_info:
+        _run(agent.run("hello", "token-abc"))
+
+    assert exc_info.value.code == "GEMINI_ERROR"
+    assert "ReadError" in exc_info.value.message
+    assert len(genai_client.calls) == 2
+    assert mcp.calls == []
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [(429, "GEMINI_RATE_LIMIT"), (400, "GEMINI_API_ERROR"), (401, "GEMINI_API_ERROR")],
+)
+def test_gemini_api_errors_are_not_retried(code, expected):
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [
+        genai.errors.APIError(code, {"error": {"message": "no retry"}}),
+        _text_response("unreachable"),
+    ]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+
+    with pytest.raises(AgentError) as exc_info:
+        _run(agent.run("hello", "token-abc"))
+
+    assert exc_info.value.code == expected
+    assert len(genai_client.calls) == 1
+    assert mcp.calls == []
+
+
+def test_no_gemini_retry_after_tool_execution():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [
+        _call_response(_fc("view_cart", {})),
+        httpx.ReadError("read failed after tool"),
+        _text_response("unreachable"),
+    ]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+
+    with pytest.raises(AgentError) as exc_info:
+        _run(agent.run("show my cart", "token-abc"))
+
+    assert exc_info.value.code == "GEMINI_ERROR"
+    assert mcp.calls == [{"name": "view_cart", "arguments": {}}]
+    assert len(genai_client.calls) == 2
+
+
+def test_transient_transport_error_detection_traverses_cause_and_context():
+    assert _is_transient_transport_error(httpx.ReadError("direct")) is True
+
+    cause_wrapper = RuntimeError("Gemini SDK request failed")
+    cause_wrapper.__cause__ = httpx.ReadError("caused read failed")
+    assert _is_transient_transport_error(cause_wrapper) is True
+
+    context_wrapper = RuntimeError("Gemini SDK request failed")
+    context_wrapper.__context__ = httpx.ReadError("context read failed")
+    assert _is_transient_transport_error(context_wrapper) is True
+
+    assert _is_transient_transport_error(RuntimeError("permanent")) is False
+
+
+def test_exception_chain_cycle_is_bounded():
+    exc = RuntimeError("cycle")
+    exc.__cause__ = exc
+    exc.__context__ = exc
+
+    assert _is_transient_transport_error(exc) is False
+    detail = _exception_detail(exc)
+    assert "RuntimeError" in detail
+    assert detail.count("RuntimeError") == 1
+    assert len(detail) <= 500
+
+
+def test_wrapped_transient_read_error_retries_once_and_succeeds():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    wrapped = RuntimeError("Gemini SDK request failed")
+    wrapped.__cause__ = httpx.ReadError("read failed")
+    responses = [wrapped, _text_response("Recovered.")]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("hello", "token-abc"))
+
+    assert result.text == "Recovered."
+    assert len(genai_client.calls) == 2
+    assert mcp.calls == []
+
+
+def test_wrapped_transient_error_diagnostics_include_cause_without_secret():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+
+    def wrapped_read_error(message: str) -> RuntimeError:
+        wrapper = RuntimeError("Gemini SDK request failed")
+        wrapper.__cause__ = httpx.ReadError(message)
+        return wrapper
+
+    responses = [
+        wrapped_read_error("first read failed"),
+        wrapped_read_error(
+            "second read failed key=AIzaSySecret123 Authorization: Bearer fake-bearer-token access_token=abc123"
+        ),
+    ]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+
+    with pytest.raises(AgentError) as exc_info:
+        _run(agent.run("hello", "token-abc"))
+
+    assert exc_info.value.code == "GEMINI_ERROR"
+    assert "RuntimeError" in exc_info.value.message
+    assert "ReadError" in exc_info.value.message
+    assert "second read failed" in exc_info.value.message
+    assert "AIzaSySecret123" not in exc_info.value.message
+    assert "fake-bearer-token" not in exc_info.value.message
+    assert "abc123" not in exc_info.value.message
+    assert "[redacted]" in exc_info.value.message
+    assert len(genai_client.calls) == 2
+    assert mcp.calls == []

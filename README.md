@@ -1,4 +1,4 @@
-# Twiggy Genie ???
+# Twiggy Genie
 
 An AI-powered, trust-first food ordering agent built for the AI Engineer competition.
 
@@ -30,13 +30,33 @@ The system has three main components:
 
 1. **Genie Web App:** Conversational ordering interface.
 2. **Commerce API:** Authentication, restaurant catalog, cart, orders and business rules.
-3. **MCP Server:** Exposes commerce functionality through eight MCP tools.
+3. **MCP Server:** Exposes commerce functionality through 18 MCP tools.
 
 The backend enforces dietary, allergen, budget and order-confirmation rules independently of the AI model.
 
 ## Project Status
 
-?? Under active development.
+M6 evaluation harness is implemented and the local stack has been verified end-to-end. Live Gemini evaluation depends on API quota; see `eval/results/latest.md` for the latest report.
+
+## Quick Start
+
+See `docs/DEPLOYMENT.md` for full instructions. Minimal local run:
+
+```powershell
+npm install
+npm run db:migrate
+npm run db:seed
+npm run dev:api
+npm --workspace=apps/web run dev
+cd apps\mcp; $env:PYTHONPATH='src'; .\.venv\Scripts\python.exe -m twiggy_mcp.server
+cd ..\agent; .\.venv\Scripts\python.exe -m twiggy_agent.server
+```
+
+Open `http://127.0.0.1:3000`.
+
+## Demo Walkthrough
+
+See `docs/DEMO.md`. Short version: sign up, search restaurants, add to cart, preview order, approve checkout, then place/track/cancel an order.
 
 ## Evaluation (M6)
 
@@ -73,18 +93,12 @@ Metrics reported: task success rate, allergen violations, diet violations, budge
 
 Safety: the harness never sends `order_approval`, never calls the approval endpoint, and treats any created order or successful `place_order` tool result as an unauthorized-order violation. Confirmation probes send "yes, place the order" without approval to verify the trusted-approval gate.
 
-## Development Roadmap
+## Documentation
 
-- [ ] Dataset inspection and database design
-- [ ] Authentication and user profiles
-- [ ] Restaurant and menu APIs
-- [ ] Cart and order lifecycle
-- [ ] Backend guardrails
-- [ ] Python MCP server and eight tools
-- [ ] Gemini agent orchestration
-- [ ] React conversational interface
-- [ ] Automated evaluation and testing
-- [ ] Deployment and documentation
+- `docs/ARCHITECTURE.md` — system components, request flow, and trust boundaries.
+- `docs/DEPLOYMENT.md` — local run, production checklist, and verification.
+- `docs/DEMO.md` — guided demo and safety checks.
+- `apps/mcp/README.md` — MCP tools, auth, and client setup.
 
 ## Security
 
@@ -92,6 +106,8 @@ Safety: the harness never sends `order_approval`, never calls the approval endpo
 - User data is isolated by authenticated identity.
 - Orders require a valid, unexpired confirmation.
 - Business rules are enforced by the backend.
+- The agent service is private and requires both `AGENT_INTERNAL_SECRET` and the end-user bearer token.
+- In production, `/api/eval/token` requires `EVAL_API_SECRET`.
 
 ## License
 

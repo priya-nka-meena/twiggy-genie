@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -13,6 +15,8 @@ from .gemini_schema import ALLOWED_TOOLS, GeminiSchemaError, build_function_decl
 from .history_codec import contents_to_payloads
 from .mcp_client import McpClientError, McpToolClient
 
+
+logger = logging.getLogger(__name__)
 
 _ALLOWED_TOOL_NAMES = frozenset(ALLOWED_TOOLS)
 _PLACE_ORDER_TOOL = "place_order"
@@ -34,7 +38,8 @@ _SYSTEM_INSTRUCTION = (
     "- If a search returns zero restaurants, say you couldn't find matching restaurants currently available in the resolved city (for example \"I couldn't find any restaurants currently serving vegetarian dosas in Delhi\"). Do not claim the city has no matching restaurants, do not return unrelated dishes, and do not say matches are unavailable unless the API shows a matching dish exists but is closed. Ask whether to try another dish, restaurant, city, include closed restaurants, or try during opening hours.\n"
     "- Use `include_closed=true` only when the user explicitly asks to include closed restaurants; never set it silently to diagnose an empty result.\n"
     "- Profile preferences may be null when unset. Do not treat unset diet, allergens, budget, or spice as confirmed preferences, and do not assume nonveg or maximum spice.\n"
-    "- For explicit preference changes such as \"I'm vegetarian\", \"I'm allergic to peanuts\", \"set my budget to 500\", or \"set my spice preference to 2\", call `update_profile_preferences`. For allergy statements use `add_allergens`/`remove_allergens` so unrelated allergens are preserved. Never claim a preference was saved unless the tool returns the updated profile.\n\n"
+    "- For explicit preference changes such as \"I'm vegetarian\", \"I'm allergic to peanuts\", \"set my budget to 500\", or \"set my spice preference to 2\", call `update_profile_preferences`. For allergy statements use `add_allergens`/`remove_allergens` so unrelated allergens are preserved. Never claim a preference was saved unless the tool returns the updated profile.\n"
+    "- Budget rules: treat phrases like \"under ₹X\", \"below ₹X\", or \"max ₹X\" for an order as a maximum final payable total (items + delivery fee + taxes), not just dish price. Combine any saved profile budget with the explicit order budget and apply the stricter limit. Before adding or increasing cart quantities, choose options whose estimated checkout total fits; use `max_price_inr` below the budget by the delivery fee and taxes, and verify the final total with `preview_order` before recommending or asking for order confirmation. If `preview_order` exceeds the budget, remove/reduce items or choose a cheaper option; if nothing fits, say so honestly and ask whether the user wants to increase the budget. Never claim an order fits the budget unless the preview total is within it.\n\n"
     "Tool use rules:\n"
     "- Use the exact MCP argument names and types from the tool schemas; numeric strings are coerced, but prefer correct types.\n"
     "- Do not repeat an identical tool call with the same arguments; if a search returns zero results, change the query or filters, or explain that nothing matched.\n"
@@ -51,16 +56,103 @@ _MCP_VALIDATION_CODES = {
     "CONFIG_ERROR",
 }
 
-_SENSITIVE_ERROR_RE = re.compile(r"(AIza[0-9A-Za-z_-]+|(?<![A-Za-z0-9_])(?:api[_-]?key|key)=[^&\s]+)", re.IGNORECASE)
+_SENSITIVE_ERROR_RE = re.compile(
+    r"AIza[0-9A-Za-z_-]+|sk-[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|"
+    r"\b(?:authorization|proxy-authorization)\b\s*[:=]\s*[^\r\n,;]+|"
+    r"\bbearer\s+[A-Za-z0-9._~+/=-]+|"
+    r"(?<![A-Za-z0-9])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|secret|password|passwd|pwd|token|key)"
+    r"\s*[:=]\s*[^\s,;&]+",
+    re.IGNORECASE,
+)
 
 
 def _redact_sensitive(text: str) -> str:
     return _SENSITIVE_ERROR_RE.sub("[redacted]", text)
 
 
+_EXCEPTION_CHAIN_MAX_DEPTH = 5
+_EXCEPTION_CHAIN_MAX_NODES = 8
+_EXCEPTION_TEXT_LIMIT = 200
+
+
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+
+    def visit(current: BaseException | None, depth: int) -> None:
+        if current is None or depth > _EXCEPTION_CHAIN_MAX_DEPTH or len(chain) >= _EXCEPTION_CHAIN_MAX_NODES:
+            return
+        marker = id(current)
+        if marker in seen:
+            return
+        seen.add(marker)
+        chain.append(current)
+        visit(current.__cause__, depth + 1)
+        visit(current.__context__, depth + 1)
+
+    visit(exc, 0)
+    return chain
+
+
 def _exception_detail(exc: BaseException, limit: int = 500) -> str:
-    raw = str(exc).strip() or repr(exc)
+    parts: list[str] = []
+    for item in _exception_chain(exc):
+        label = type(item).__name__
+        raw_text = str(item).strip() or repr(item)
+        raw_text = raw_text[:1000]
+        text = " ".join(_redact_sensitive(raw_text).split())[:_EXCEPTION_TEXT_LIMIT]
+        parts.append(f"{label}: {text}" if text else label)
+    raw = " <- ".join(parts) if parts else type(exc).__name__
     return _redact_sensitive(raw)[:limit]
+
+
+def _exception_chain_detail(exc: BaseException, limit: int = 500) -> str:
+    parts: list[str] = []
+    for item in _exception_chain(exc):
+        label = f"{type(item).__module__}.{type(item).__name__}"
+        raw_text = str(item).strip() or repr(item)
+        raw_text = raw_text[:1000]
+        text = " ".join(_redact_sensitive(raw_text).split())[:_EXCEPTION_TEXT_LIMIT]
+        parts.append(f"{label}: {text}" if text else label)
+    raw = " <- ".join(parts) if parts else f"{type(exc).__module__}.{type(exc).__name__}"
+    return _redact_sensitive(raw)[:limit]
+
+
+_GEMINI_RETRY_BACKOFF_SECONDS = 0.2
+_TRANSIENT_TRANSPORT_ERROR_NAMES = frozenset(
+    {
+        "ConnectError",
+        "ConnectTimeout",
+        "ReadError",
+        "ReadTimeout",
+        "WriteError",
+        "WriteTimeout",
+        "RemoteProtocolError",
+        "PoolTimeout",
+        "TimeoutException",
+    }
+)
+
+
+def _is_transient_transport_error(exc: BaseException) -> bool:
+    for item in _exception_chain(exc):
+        for cls in type(item).__mro__:
+            module = getattr(cls, "__module__", "") or ""
+            if module.startswith("httpx") and cls.__name__ in _TRANSIENT_TRANSPORT_ERROR_NAMES:
+                return True
+    return False
+
+
+def _log_gemini_exception(exc: BaseException, *, allow_retry: bool, attempt: int, will_retry: bool) -> None:
+    transient = _is_transient_transport_error(exc)
+    logger.warning(
+        "Gemini generate_content failed: attempt=%s allow_retry=%s transient=%s will_retry=%s chain=%s",
+        attempt,
+        allow_retry,
+        transient,
+        will_retry,
+        _exception_chain_detail(exc),
+    )
 
 
 class AgentError(Exception):
@@ -164,7 +256,7 @@ class GeminiAgent:
             )
 
             while turns_used < self._settings.max_model_turns:
-                response = await self._generate(contents, config)
+                response = await self._generate(contents, config, allow_retry=turns_used == 0)
                 turns_used += 1
 
                 candidate_content = self._candidate_content(response)
@@ -248,37 +340,52 @@ class GeminiAgent:
             raise AgentError("TOOL_SCHEMA_ERROR", str(exc)) from exc
         return [types.FunctionDeclaration(**decl) for decl in declarations]
 
-    async def _generate(self, contents: list[Any], config: types.GenerateContentConfig) -> Any:
-        try:
-            aio_models = getattr(getattr(self._genai_client, "aio", None), "models", None)
-            models = aio_models or getattr(self._genai_client, "models", None)
-            if models is None:
-                raise AgentError("CONFIG_ERROR", "Gemini client does not expose models.generate_content")
-            result = models.generate_content(
-                model=self._settings.gemini_model,
-                contents=contents,
-                config=config,
-            )
-            if inspect.isawaitable(result):
-                result = await result
-            return result
-        except AgentError:
-            raise
-        except genai.errors.APIError as exc:
-            code = getattr(exc, "code", None)
-            status = getattr(exc, "status", "") or ""
-            agent_code = "GEMINI_RATE_LIMIT" if code == 429 else "GEMINI_API_ERROR"
-            detail = _exception_detail(exc)
-            message = f"Gemini API error {code} {status}".strip()
-            if detail:
-                message = f"{message}: {detail}"
-            raise AgentError(agent_code, message) from exc
-        except Exception as exc:
-            detail = _exception_detail(exc)
-            message = f"Gemini request failed: {type(exc).__name__}"
-            if detail:
-                message = f"{message}: {detail}"
-            raise AgentError("GEMINI_ERROR", message) from exc
+    async def _generate(
+        self,
+        contents: list[Any],
+        config: types.GenerateContentConfig,
+        *,
+        allow_retry: bool = False,
+    ) -> Any:
+        max_attempts = 2 if allow_retry else 1
+        for attempt in range(max_attempts):
+            try:
+                models = getattr(self._genai_client, "models", None) or getattr(
+                    getattr(self._genai_client, "aio", None), "models", None
+                )
+                if models is None:
+                    raise AgentError("CONFIG_ERROR", "Gemini client does not expose models.generate_content")
+                result = models.generate_content(
+                    model=self._settings.gemini_model,
+                    contents=contents,
+                    config=config,
+                )
+                if inspect.isawaitable(result):
+                    result = await result
+                return result
+            except AgentError:
+                raise
+            except genai.errors.APIError as exc:
+                code = getattr(exc, "code", None)
+                status = getattr(exc, "status", "") or ""
+                agent_code = "GEMINI_RATE_LIMIT" if code == 429 else "GEMINI_API_ERROR"
+                detail = _exception_detail(exc)
+                message = f"Gemini API error {code} {status}".strip()
+                if detail:
+                    message = f"{message}: {detail}"
+                _log_gemini_exception(exc, allow_retry=allow_retry, attempt=attempt, will_retry=False)
+                raise AgentError(agent_code, message) from exc
+            except Exception as exc:
+                transient = _is_transient_transport_error(exc)
+                will_retry = attempt == 0 and allow_retry and transient
+                _log_gemini_exception(exc, allow_retry=allow_retry, attempt=attempt, will_retry=will_retry)
+                if will_retry:
+                    await asyncio.sleep(_GEMINI_RETRY_BACKOFF_SECONDS)
+                    continue
+                detail = _exception_detail(exc)
+                message = f"Gemini request failed: {detail or type(exc).__name__}"
+                raise AgentError("GEMINI_ERROR", message) from exc
+        raise AgentError("GEMINI_ERROR", "Gemini request failed")
 
     async def _execute_tool_call(
         self,

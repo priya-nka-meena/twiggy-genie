@@ -416,8 +416,10 @@ def register_write_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
         name="preview_order",
         description=(
             "Create a checkout preview for the authenticated user's current cart. "
-            "Returns the server-calculated preview ID, item snapshot, charges, total, "
-            "and expiry. No prices are calculated locally."
+            "Returns the server-calculated preview ID, item snapshot, charges, final "
+            "payable total, and expiry. No prices are calculated locally. Use the "
+            "preview total to verify the user's budget before recommending or "
+            "confirming an order."
         ),
         annotations=ADDITIVE_WRITE_ANNOTATIONS,
     )

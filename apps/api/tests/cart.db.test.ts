@@ -314,7 +314,7 @@ describe.skipIf(!testDbUrl)('persistent cart PostgreSQL integration', () => {
 
     // Outside opening hours (03:00 IST = 21:30 UTC previous day -> closed for both 10:00-23:00 and 18:00-02:00)
     const safeDish = await pool.query<{ id: string; price_paise: number }>(
-      `SELECT d.id, d.price_paise FROM dishes d JOIN restaurants r ON r.id = d.restaurant_id WHERE r.is_open = true AND d.veg_type = 'veg' AND d.jain_friendly = false AND d.spice_level <= 2 AND d.price_paise <= 25000 AND d.allergens = '{}' LIMIT 1`
+      `SELECT d.id, d.price_paise FROM dishes d JOIN restaurants r ON r.id = d.restaurant_id WHERE r.is_open = true AND d.veg_type = 'veg' AND d.jain_friendly = false AND d.spice_level <= 2 AND d.price_paise <= 20000 AND d.allergens = '{}' LIMIT 1`
     );
     expect(safeDish.rows[0]).toBeDefined();
     const validDish = safeDish.rows[0]!;

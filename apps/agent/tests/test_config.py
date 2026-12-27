@@ -101,3 +101,15 @@ def test_function_calls_per_turn_cannot_exceed_tool_calls(monkeypatch):
     monkeypatch.setenv("MAX_FUNCTION_CALLS_PER_TURN", "3")
     with pytest.raises(ValueError, match="MAX_FUNCTION_CALLS_PER_TURN"):
         load_settings()
+
+
+def test_load_settings_agent_internal_secret_override(monkeypatch):
+    monkeypatch.setenv("AGENT_INTERNAL_SECRET", "  rotated-secret  ")
+    settings = load_settings()
+    assert settings.agent_internal_secret == "rotated-secret"
+    assert "rotated-secret" not in repr(settings)
+
+
+def test_load_settings_agent_internal_secret_is_optional(monkeypatch):
+    monkeypatch.delenv("AGENT_INTERNAL_SECRET", raising=False)
+    assert load_settings().agent_internal_secret is None

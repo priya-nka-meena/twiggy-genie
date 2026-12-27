@@ -1,11 +1,25 @@
 import math
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _find_dotenv_path() -> Path | None:
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / ".env"
+        if candidate.is_file():
+            return candidate
+    return None
+
 
 try:
     from dotenv import load_dotenv
 
-    load_dotenv()
+    _dotenv_path = _find_dotenv_path()
+    if _dotenv_path is not None:
+        load_dotenv(dotenv_path=str(_dotenv_path))
+    else:
+        load_dotenv()
 except Exception:  # pragma: no cover - dotenv is optional at runtime
     pass
 

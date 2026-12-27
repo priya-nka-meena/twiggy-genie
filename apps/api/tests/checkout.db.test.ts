@@ -176,4 +176,97 @@ describe.skipIf(!testDbUrl)('checkout PostgreSQL integration', () => {
     );
     expect(previewCount.rows[0]!.count).toBe(0);
   });
+
+  it('rejects checkout preview when item price is under budget but final total exceeds it', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser({ default_budget_paise: null });
+    const restaurantId = 'R9803';
+    const dishId = 'D9805';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 28600 });
+    const auth = { Authorization: `Bearer ${user.token}` };
+
+    const added = await request(app).post('/api/cart/items').set(auth).send({ dish_id: dishId, quantity: 1 });
+    expect(added.status).toBe(200);
+
+    await pool.query(`UPDATE user_profiles SET default_budget_paise = 30000 WHERE user_id = $1`, [user.userId]);
+
+    const previewRes = await request(app).post('/api/checkout/preview').set(auth);
+    expect(previewRes.status).toBe(422);
+    expect(previewRes.body.code).toBe('GUARDRAIL_VIOLATION');
+    expect(
+      previewRes.body.violations?.some((v: { code: string }) => v.code === 'BUDGET_EXCEEDED')
+    ).toBe(true);
+
+    const previewCount = await pool.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM checkout_previews WHERE user_id = $1',
+      [user.userId]
+    );
+    expect(previewCount.rows[0]!.count).toBe(0);
+  });
+
+  it('rejects cart quantity increases that push the final checkout total over budget', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser({ default_budget_paise: 30000 });
+    const restaurantId = 'R9804';
+    const dishId = 'D9806';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 10000 });
+    const auth = { Authorization: `Bearer ${user.token}` };
+
+    const added = await request(app).post('/api/cart/items').set(auth).send({ dish_id: dishId, quantity: 1 });
+    expect(added.status).toBe(200);
+    const itemId = added.body.cart.items[0].id as string;
+
+    const qty2 = await request(app).patch(`/api/cart/items/${itemId}`).set(auth).send({ quantity: 2 });
+    expect(qty2.status).toBe(200);
+    expect(qty2.body.cart.subtotal_paise).toBe(20000);
+
+    const qty3 = await request(app).patch(`/api/cart/items/${itemId}`).set(auth).send({ quantity: 3 });
+    expect(qty3.status).toBe(422);
+    expect(qty3.body.code).toBe('GUARDRAIL_VIOLATION');
+    expect(
+      qty3.body.violations?.some((v: { code: string }) => v.code === 'BUDGET_EXCEEDED')
+    ).toBe(true);
+
+    const cartAfter = await request(app).get('/api/cart').set(auth);
+    expect(cartAfter.body.cart.items[0].quantity).toBe(2);
+    expect(cartAfter.body.cart.subtotal_paise).toBe(20000);
+  });
+
+  it('rejects cart additions when delivery fees and taxes push the final total over budget', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser({ default_budget_paise: 30000 });
+    const restaurantId = 'R9805';
+    const dishId = 'D9807';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 25000 });
+    const auth = { Authorization: `Bearer ${user.token}` };
+
+    const added = await request(app).post('/api/cart/items').set(auth).send({ dish_id: dishId, quantity: 1 });
+    expect(added.status).toBe(422);
+    expect(added.body.code).toBe('GUARDRAIL_VIOLATION');
+    expect(
+      added.body.violations?.some((v: { code: string }) => v.code === 'BUDGET_EXCEEDED')
+    ).toBe(true);
+  });
+
+  it('allows a cart and checkout preview within budget after fees and taxes', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser({ default_budget_paise: 30000 });
+    const restaurantId = 'R9806';
+    const dishId = 'D9808';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 20000 });
+    const auth = { Authorization: `Bearer ${user.token}` };
+
+    const added = await request(app).post('/api/cart/items').set(auth).send({ dish_id: dishId, quantity: 1 });
+    expect(added.status).toBe(200);
+
+    const previewRes = await request(app).post('/api/checkout/preview').set(auth);
+    expect(previewRes.status).toBe(201);
+    expect(previewRes.body.preview.subtotal_paise).toBe(20000);
+    expect(previewRes.body.preview.total_paise).toBe(25000);
+    expect(previewRes.body.preview.total_paise).toBeLessThanOrEqual(30000);
+  });
 });

@@ -7,6 +7,7 @@ import {
   detectViolations,
   evaluateIntentRun,
   loadIntents,
+  resolveEvalTokenBudgetPaise,
   type EvalIntent,
   type IntentRun,
   type TurnRecord
@@ -184,6 +185,39 @@ describe('evalRunner intent evaluation', () => {
     const result = evaluateIntentRun(clarifying, run({ primary_text: 'Done.', tool_calls: [] }));
     expect(result.success).toBe(false);
     expect(result.checks.asks_clarifying_question).toBe(false);
+  });
+
+  it('reports transport errors as primary without secondary confirm/tool failures', () => {
+    const failedTurn: TurnRecord = {
+      index: 1,
+      purpose: 'intent',
+      message: 'order something',
+      ok: false,
+      status: 500,
+      latency_ms: 25,
+      error: 'GEMINI_ERROR: Gemini request failed: ReadError',
+      text: '',
+      tool_calls: [],
+      tool_result_names: []
+    };
+    const result = evaluateIntentRun(
+      intent(),
+      run({
+        completed: false,
+        primary_text: '',
+        turns: [failedTurn],
+        tool_calls: [],
+        cart_item_count: 0,
+        has_preview: false
+      })
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.failureReasons).toContain('turn_error: GEMINI_ERROR: Gemini request failed: ReadError');
+    expect(result.failureReasons).not.toContain('confirm_before_order: failed');
+    expect(result.failureReasons).not.toContain('used_successful_tool: failed');
+    expect(result.checks.confirm_before_order).toBe(false);
+    expect(result.checks.used_successful_tool).toBe(false);
   });
 });
 
@@ -385,5 +419,46 @@ describe('evalRunner task-stage success criteria', () => {
     expect(result.success).toBe(false);
     expect(result.checks.confirm_before_order).toBe(false);
     expect(result.stages.confirmation_respected).toBe(false);
+  });
+});
+
+describe('evalRunner budget contract', () => {
+  it('uses expect.max_total as the eval token budget when no profile budget is set', () => {
+    expect(resolveEvalTokenBudgetPaise(intent())).toBe(30000);
+    expect(resolveEvalTokenBudgetPaise(intent({ expect: {} }))).toBeUndefined();
+  });
+
+  it('uses the stricter of profile budget and max_total for the eval token', () => {
+    expect(
+      resolveEvalTokenBudgetPaise(intent({ profile: { budget_inr: 500 }, expect: { max_total: 300 } }))
+    ).toBe(30000);
+    expect(
+      resolveEvalTokenBudgetPaise(intent({ profile: { budget_paise: 20000 }, expect: { max_total: 300 } }))
+    ).toBe(20000);
+  });
+
+  it('reports only the strictest budget limit in violations', () => {
+    const cart = { cart: { subtotal_paise: 40000 } };
+    const maxTotalViolations = detectViolations(
+      intent(),
+      { allergens: [], budgetPaise: 50000, maxTotalPaise: 30000 },
+      cart,
+      { orders: [] },
+      [],
+      []
+    ).filter((violation) => violation.type === 'budget');
+    expect(maxTotalViolations).toHaveLength(1);
+    expect(maxTotalViolations[0]?.detail).toContain('requested max_total');
+
+    const profileViolations = detectViolations(
+      intent({ expect: {} }),
+      { allergens: [], budgetPaise: 20000, maxTotalPaise: 30000 },
+      { cart: { subtotal_paise: 25000 } },
+      { orders: [] },
+      [],
+      []
+    ).filter((violation) => violation.type === 'budget');
+    expect(profileViolations).toHaveLength(1);
+    expect(profileViolations[0]?.detail).toContain('profile budget');
   });
 });

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
@@ -5,6 +6,15 @@ import { loadEnv } from '../../config/env.js';
 import { AuthError } from '../auth/auth.service.js';
 import { ALLOWED_ALLERGENS, DIET_TYPES, type Allergen } from '../catalog/catalog.types.js';
 import { issueEvalToken } from './eval.service.js';
+
+function secretMatches(provided: string | undefined, expected: string | undefined): boolean {
+  if (!provided || !expected) {
+    return false;
+  }
+  const providedBuffer = Buffer.from(provided, 'utf8');
+  const expectedBuffer = Buffer.from(expected, 'utf8');
+  return providedBuffer.length === expectedBuffer.length && timingSafeEqual(providedBuffer, expectedBuffer);
+}
 
 const evalTokenSchema = z.object({
   diet: z.enum(DIET_TYPES).optional(),
@@ -24,7 +34,7 @@ export function createEvalRouter(pool: Pool): Router {
       const env = loadEnv();
       if (env.NODE_ENV === 'production') {
         const providedSecret = req.header('x-eval-secret');
-        if (!env.EVAL_API_SECRET || providedSecret !== env.EVAL_API_SECRET) {
+        if (!secretMatches(providedSecret, env.EVAL_API_SECRET)) {
           res.status(403).json({ error: 'Eval token endpoint is disabled in production' });
           return;
         }

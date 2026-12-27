@@ -4,11 +4,11 @@ import { findUserProfileByUserId } from '../auth/auth.repo.js';
 import { paiseToInrDisplay, toRestaurantDTO } from '../catalog/catalog.service.js';
 import {
   buildAllergenSafetyNote,
-  calculateOrderTotalsPaise,
   evaluateDishGuardrails,
   validateBudgetPaise,
   type GuardrailViolation
 } from '../guardrails/index.js';
+import { calculateCheckoutTotalsPaise } from '../checkout/pricing.js';
 import {
   deleteAllCartItems,
   deleteCartItemById,
@@ -230,7 +230,7 @@ export async function addCartItem(
       updatedSubtotalPaise += item.price_paise * item.quantity;
     }
 
-    const totals = calculateOrderTotalsPaise({ itemsSubtotalPaise: updatedSubtotalPaise });
+    const totals = calculateCheckoutTotalsPaise(updatedSubtotalPaise);
     const budgetViolations = validateBudgetPaise(totals.total_paise, {
       ...(profile?.default_budget_paise !== null && profile?.default_budget_paise !== undefined
         ? { maxBudgetPaise: profile.default_budget_paise }
@@ -326,7 +326,7 @@ export async function updateCartItemQuantity(
       updatedSubtotalPaise += item.price_paise * effectiveQty;
     }
 
-    const totals = calculateOrderTotalsPaise({ itemsSubtotalPaise: updatedSubtotalPaise });
+    const totals = calculateCheckoutTotalsPaise(updatedSubtotalPaise);
     const budgetViolations = validateBudgetPaise(totals.total_paise, {
       ...(profile?.default_budget_paise !== null && profile?.default_budget_paise !== undefined
         ? { maxBudgetPaise: profile.default_budget_paise }
