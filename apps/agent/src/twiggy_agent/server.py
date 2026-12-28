@@ -46,11 +46,16 @@ class AgentTurnHandler:
     def _parse_order_approval(value: Any) -> TrustedOrderApproval | tuple[int, dict[str, Any]] | None:
         if value is None:
             return None
-        if not isinstance(value, dict) or set(value) != {"preview_id", "approval_id"}:
+        allowed_keys = {"preview_id", "approval_id", "high_value_acknowledged"}
+        if (
+            not isinstance(value, dict)
+            or not {"preview_id", "approval_id"} <= set(value)
+            or not set(value) <= allowed_keys
+        ):
             return AgentTurnHandler._error(
                 400,
                 "INVALID_ARGUMENTS",
-                "order_approval must contain only preview_id and approval_id",
+                "order_approval must contain preview_id and approval_id with optional high_value_acknowledged",
             )
         preview_id = value.get("preview_id")
         approval_id = value.get("approval_id")
@@ -59,6 +64,12 @@ class AgentTurnHandler:
                 400,
                 "INVALID_ARGUMENTS",
                 "order_approval preview_id and approval_id must be strings",
+            )
+        if "high_value_acknowledged" in value and value.get("high_value_acknowledged") is not True:
+            return AgentTurnHandler._error(
+                400,
+                "INVALID_ARGUMENTS",
+                "order_approval high_value_acknowledged must be true when provided",
             )
         try:
             normalized_preview = str(uuid.UUID(preview_id.strip()))
@@ -69,7 +80,11 @@ class AgentTurnHandler:
                 "INVALID_ARGUMENTS",
                 "order_approval preview_id and approval_id must be UUIDs",
             )
-        return TrustedOrderApproval(approval_id=normalized_approval, preview_id=normalized_preview)
+        return TrustedOrderApproval(
+            approval_id=normalized_approval,
+            preview_id=normalized_preview,
+            high_value_acknowledged="high_value_acknowledged" in value,
+        )
 
     @staticmethod
     def _orchestrator_status(exc: OrchestratorError) -> int:

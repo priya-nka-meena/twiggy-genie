@@ -58,6 +58,7 @@ export interface ToolResultMeta {
 export interface OrderApprovalRef {
   preview_id: string;
   approval_id: string;
+  high_value_acknowledged?: true;
 }
 
 export interface OrderApproval {

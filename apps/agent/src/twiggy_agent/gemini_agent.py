@@ -175,6 +175,7 @@ class AgentTurnResult:
 class TrustedOrderApproval:
     approval_id: str
     preview_id: str
+    high_value_acknowledged: bool = False
 
 
 McpClientFactory = Callable[[str], Any]
@@ -230,6 +231,7 @@ class GeminiAgent:
             or not order_approval.approval_id.strip()
             or not isinstance(order_approval.preview_id, str)
             or not order_approval.preview_id.strip()
+            or not isinstance(order_approval.high_value_acknowledged, bool)
         ):
             raise AgentError("INVALID_ARGUMENTS", "order_approval must include approval_id and preview_id")
 
@@ -446,6 +448,8 @@ class GeminiAgent:
                 "approval_id": order_approval.approval_id,
                 "confirm": True,
             }
+            if order_approval.high_value_acknowledged:
+                args["high_value_acknowledged"] = True
 
         try:
             result = await mcp.call_tool(name, args)

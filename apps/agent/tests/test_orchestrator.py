@@ -298,6 +298,7 @@ def test_forwards_trusted_order_approval_to_agent():
     assert isinstance(forwarded, TrustedOrderApproval)
     assert forwarded.preview_id == PREVIEW_ID
     assert forwarded.approval_id == APPROVAL_ID
+    assert forwarded.high_value_acknowledged is False
 
 
 def test_invalid_inputs_are_rejected_before_any_client_call():
@@ -319,6 +320,20 @@ def test_invalid_inputs_are_rejected_before_any_client_call():
 
     with pytest.raises(OrchestratorError) as exc:
         _run(orchestrator.run_turn(TOKEN, "hi", order_approval={"approval_id": "a", "preview_id": "p"}))
+    assert exc.value.code == "INVALID_ARGUMENTS"
+
+    with pytest.raises(OrchestratorError) as exc:
+        _run(
+            orchestrator.run_turn(
+                TOKEN,
+                "hi",
+                order_approval=TrustedOrderApproval(
+                    approval_id="a",
+                    preview_id="p",
+                    high_value_acknowledged="yes",
+                ),
+            )
+        )
     assert exc.value.code == "INVALID_ARGUMENTS"
 
     assert conversation_client.calls == []

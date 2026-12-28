@@ -57,7 +57,7 @@ Read tools are annotated `readOnlyHint=true`; write tools cause side effects.
 | `set_default_address` | `PATCH /api/addresses/:id` | Sets `is_default=true`. |
 | `update_profile_preferences` | `GET|PATCH /api/profile` | Diet, allergens add/remove, budget, spice. |
 | `preview_order` | `POST /api/checkout/preview` | Server-calculated preview; no local pricing. |
-| `place_order` | `POST /api/orders` | Requires `preview_id`, `approval_id`, `confirm=true`; destructive. |
+| `place_order` | `POST /api/orders` | Requires `preview_id`, `approval_id`, `confirm=true`; add `high_value_acknowledged=true` for orders above ₹2,000; destructive. |
 | `cancel_order` | `POST /api/orders/:id/cancel` | Only when derived status allows. |
 
 ## Order workflow and approval boundary
@@ -67,10 +67,10 @@ Mandatory flow for the Genie agent:
 1. Build the cart with `add_to_cart`.
 2. Call `preview_order` and show the complete preview (items, charges, total, expiry) to the user.
 3. The user approves the checkout preview in the Genie UI, which calls `POST /api/checkout/previews/:previewId/approve` and returns a single-use `approval_id`.
-4. Only then may the agent call `place_order(preview_id, approval_id, confirm=true)`.
+4. Only then may the agent call `place_order(preview_id, approval_id, confirm=true)`, adding `high_value_acknowledged=true` when the preview total is above ₹2,000.
 5. If the cart changes or the preview expires, generate a fresh preview and approval.
 
-`confirm=true` is required by the schema, but it is **not** proof of human consent. `place_order` also requires `approval_id` from the trusted approval endpoint; Express enforces preview freshness, cart version, totals, guardrails, and single-use approval inside a transaction. External MCP clients must implement their own approval UX and obtain `approval_id` from the same endpoint.
+`confirm=true` is required by the schema, but it is **not** proof of human consent. `place_order` also requires `approval_id` from the trusted approval endpoint; Express enforces preview freshness, cart version, totals, guardrails, high-value acknowledgement, and single-use approval inside a transaction. External MCP clients must implement their own approval UX and obtain `approval_id` from the same endpoint.
 
 ## Error behavior
 

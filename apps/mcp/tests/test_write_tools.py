@@ -547,11 +547,13 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValidationError):
             tool.fn_metadata.validate_arguments({"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "confirm": False})
         with self.assertRaises(ValidationError):
+            tool.fn_metadata.validate_arguments({"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "confirm": True, "high_value_acknowledged": False})
+        with self.assertRaises(ValidationError):
             tool.fn_metadata.validate_arguments({"preview_id": "bad", "approval_id": APPROVAL_ID, "confirm": True})
         with self.assertRaises(ValidationError):
             tool.fn_metadata.validate_arguments({"preview_id": PREVIEW_ID, "approval_id": "bad", "confirm": True})
         props = tool.fn_metadata.arg_model.model_json_schema(by_alias=True)["properties"]
-        self.assertEqual(set(props), {"preview_id", "approval_id", "confirm"})
+        self.assertEqual(set(props), {"preview_id", "approval_id", "confirm", "high_value_acknowledged"})
         for forbidden in ("user_id", "subtotal", "total", "delivery_fee", "tax", "status", "price"):
             self.assertNotIn(forbidden, props)
 
@@ -581,6 +583,33 @@ class WriteToolsTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             json.loads(request.content),
             {"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "confirm": True},
+        )
+
+    async def test_place_order_forwards_high_value_acknowledgement(self):
+        order = {"id": ORDER_ID, "preview_id": PREVIEW_ID, "status": "placed", "total_paise": 319000}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(201, json={"order": order})
+
+        self.handler = handler
+        self.set_auth("place-token", "user-5")
+
+        result = await self.tool("place_order").fn(
+            preview_id=PREVIEW_ID,
+            approval_id=APPROVAL_ID,
+            confirm=True,
+            high_value_acknowledged=True,
+        )
+        self.assertEqual(result, {"order": order})
+        self.assertEqual(
+            json.loads(self.requests[0].content),
+            {
+                "preview_id": PREVIEW_ID,
+                "approval_id": APPROVAL_ID,
+                "confirm": True,
+                "high_value_acknowledged": True,
+            },
         )
 
     async def test_place_order_preview_errors(self):

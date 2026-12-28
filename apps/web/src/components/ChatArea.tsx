@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 import type { UiMessage } from '../lib/chat';
+import type { ToolResultMeta } from '../lib/api';
 import { MarkdownText } from './MarkdownText';
 import { ToolResultView } from './ToolResultView';
 
@@ -12,21 +13,75 @@ const EXAMPLE_PROMPTS = [
   'Recommend a light dinner under ₹400'
 ];
 
-function statusLabel(status: string): string {
-  switch (status) {
-    case 'ok':
-      return 'done';
-    case 'error':
-      return 'failed';
-    case 'blocked':
-      return 'needs approval';
-    case 'rejected':
-      return 'rejected';
-    case 'recorded':
-      return 'used';
-    default:
-      return status;
+function stableToolResultKey(result: ToolResultMeta): string {
+  try {
+    return `${result.name}:${JSON.stringify(result.response)}`;
+  } catch {
+    return result.name;
   }
+}
+
+function dedupeToolResults(results: ToolResultMeta[]): ToolResultMeta[] {
+  const seen = new Set<string>();
+  const deduped: ToolResultMeta[] = [];
+  for (const result of results) {
+    const key = stableToolResultKey(result);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    deduped.push(result);
+  }
+  return deduped;
+}
+
+function emptyRestaurantSearchKey(result: ToolResultMeta): string | null {
+  if (result.name !== 'search_restaurants') {
+    return null;
+  }
+  const response = result.response;
+  if (typeof response !== 'object' || response === null) {
+    return null;
+  }
+  const restaurants = (response as { restaurants?: unknown }).restaurants;
+  if (!Array.isArray(restaurants) || restaurants.length > 0) {
+    return null;
+  }
+  const location = (response as { location?: unknown }).location;
+  const city =
+    typeof location === 'object' && location !== null
+      ? (location as { city?: unknown }).city
+      : null;
+  const normalizedCity = typeof city === 'string' && city.trim() ? city.trim().toLowerCase() : '';
+  return `search_restaurants:${normalizedCity}`;
+}
+
+function dedupeRepeatedEmptySearches(messages: UiMessage[]): UiMessage[] {
+  const seen = new Set<string>();
+  const visible: UiMessage[] = [];
+  for (const message of messages) {
+    if (message.role === 'user') {
+      seen.clear();
+      visible.push(message);
+      continue;
+    }
+    const toolResults = message.toolResults.filter((result) => {
+      const key = emptyRestaurantSearchKey(result);
+      if (key === null) {
+        return true;
+      }
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+    if (toolResults.length === 0 && !message.text.trim()) {
+      continue;
+    }
+    visible.push(toolResults.length === message.toolResults.length ? message : { ...message, toolResults });
+  }
+  return visible;
 }
 
 function MessageBubble({
@@ -35,10 +90,11 @@ function MessageBubble({
   orderActionDisabled
 }: {
   message: UiMessage;
-  onApproveOrder?: (previewId: string) => Promise<void>;
+  onApproveOrder?: (previewId: string, highValueAcknowledged: boolean) => Promise<void>;
   orderActionDisabled?: boolean;
 }) {
   const isUser = message.role === 'user';
+  const toolResults = dedupeToolResults(message.toolResults);
   return (
     <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
       <div
@@ -54,21 +110,9 @@ function MessageBubble({
           ) : (
             <MarkdownText text={message.text} />
           ))}
-        {message.toolCalls.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {message.toolCalls.map((call, index) => (
-              <span
-                key={`${call.name}-${index}`}
-                className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-              >
-                {call.name.replace(/_/g, ' ')} • {statusLabel(call.status)}
-              </span>
-            ))}
-          </div>
-        )}
-        {message.toolResults.length > 0 && (
+        {toolResults.length > 0 && (
           <div className="mt-3 space-y-2">
-            {message.toolResults.map((result, index) => (
+            {toolResults.map((result, index) => (
               <ToolResultView
                 key={`${result.name}-${index}`}
                 result={result}
@@ -110,7 +154,7 @@ interface ChatAreaProps {
   onInputChange: (value: string) => void;
   onSend: () => void;
   onExample: (prompt: string) => void;
-  onApproveOrder: (previewId: string) => Promise<void>;
+  onApproveOrder: (previewId: string, highValueAcknowledged: boolean) => Promise<void>;
   sending: boolean;
   sendError: string | null;
   onOpenSidebar: () => void;
@@ -148,6 +192,7 @@ export function ChatArea({
   };
 
   const showWelcome = !messagesLoading && !messagesError && messages.length === 0 && !sending;
+  const visibleMessages = dedupeRepeatedEmptySearches(messages);
 
   return (
     <section className="flex h-full min-h-0 flex-1 flex-col bg-gradient-to-b from-orange-50/60 via-white to-rose-50/40 dark:from-zinc-950 dark:via-zinc-950 dark:to-zinc-900">
@@ -210,7 +255,7 @@ export function ChatArea({
             </div>
           ) : (
             <>
-              {messages.map((message) => (
+              {visibleMessages.map((message) => (
                 <MessageBubble
                   key={message.id}
                   message={message}

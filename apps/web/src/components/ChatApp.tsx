@@ -156,7 +156,7 @@ export function ChatApp() {
   }, [authToken, input, sending, activeId, appendAssistantTurn, logout]);
 
   const confirmOrder = useCallback(
-    async (previewId: string) => {
+    async (previewId: string, highValueAcknowledged: boolean) => {
       if (!authToken || sending) {
         return;
       }
@@ -175,7 +175,11 @@ export function ChatApp() {
         const result = await sendChatTurn(authToken, {
           message: confirmationText,
           ...(previousActiveId ? { conversation_id: previousActiveId } : {}),
-          order_approval: { preview_id: previewId, approval_id: approval.id }
+          order_approval: {
+            preview_id: previewId,
+            approval_id: approval.id,
+            ...(highValueAcknowledged ? { high_value_acknowledged: true as const } : {})
+          }
         });
         appendAssistantTurn(result, previousActiveId);
       } catch (error) {

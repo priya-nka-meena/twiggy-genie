@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import { ApiError, approveCheckoutPreview, getConversation, listConversations, sendChatTurn } from './api';
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -102,6 +102,39 @@ test('sendChatTurn forwards order_approval for confirmed orders', async () => {
       order_approval: {
         preview_id: '223e4567-e89b-42d3-a456-426614174000',
         approval_id: '523e4567-e89b-42d3-a456-426614174000'
+      }
+    });
+  } finally {
+    mock.restore();
+  }
+});
+
+test('sendChatTurn forwards high-value acknowledgement in order_approval', async () => {
+  const mock = mockFetch(() =>
+    jsonResponse(200, {
+      conversation_id: 'conv-order',
+      text: 'Order placed.',
+      tool_calls: [{ name: 'place_order', status: 'ok' }],
+      tool_results: [{ name: 'place_order', response: { order: { id: 'order-1' } } }],
+      turns_used: 2,
+      limit_exceeded: false
+    })
+  );
+  try {
+    await sendChatTurn('user-token', {
+      message: 'Confirm and place the order.',
+      order_approval: {
+        preview_id: '223e4567-e89b-42d3-a456-426614174000',
+        approval_id: '523e4567-e89b-42d3-a456-426614174000',
+        high_value_acknowledged: true
+      }
+    });
+    assert.deepEqual(JSON.parse(String(mock.calls[0]!.init?.body)), {
+      message: 'Confirm and place the order.',
+      order_approval: {
+        preview_id: '223e4567-e89b-42d3-a456-426614174000',
+        approval_id: '523e4567-e89b-42d3-a456-426614174000',
+        high_value_acknowledged: true
       }
     });
   } finally {

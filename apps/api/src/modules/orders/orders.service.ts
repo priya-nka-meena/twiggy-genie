@@ -15,7 +15,7 @@ import {
   markOrderApprovalUsed
 } from '../checkout/checkout.repo.js';
 import { calculateCheckoutTotalsPaise } from '../checkout/pricing.js';
-import { validateBudgetPaise, type GuardrailViolation } from '../guardrails/index.js';
+import { HIGH_VALUE_ORDER_THRESHOLD_PAISE, validateBudgetPaise, type GuardrailViolation } from '../guardrails/index.js';
 import {
   cancelOrderIfPlaced,
   findOrderById,
@@ -169,7 +169,7 @@ function computeOrderTiming(
 export async function placeOrder(
   pool: Pool,
   userId: string,
-  input: { preview_id: string; approval_id: string; confirm: true },
+  input: { preview_id: string; approval_id: string; confirm: true; high_value_acknowledged?: boolean | undefined },
   now: NowInput = () => new Date()
 ): Promise<OrderDTO> {
   if (input.confirm !== true) {
@@ -251,12 +251,20 @@ export async function placeOrder(
       );
     }
 
+    if (totals.total_paise > HIGH_VALUE_ORDER_THRESHOLD_PAISE && input.high_value_acknowledged !== true) {
+      throw new OrderError(
+        422,
+        'HIGH_VALUE_ACKNOWLEDGEMENT_REQUIRED',
+        'Explicit acknowledgement is required for orders above ₹2,000'
+      );
+    }
+
     const budgetViolations = validateBudgetPaise(totals.total_paise, {
       ...(evaluation.profile?.default_budget_paise !== null &&
       evaluation.profile?.default_budget_paise !== undefined
         ? { maxBudgetPaise: evaluation.profile.default_budget_paise }
         : {}),
-      highValueAcknowledged: input.confirm === true
+      highValueAcknowledged: input.high_value_acknowledged === true
     });
     assertNoOrderViolations(budgetViolations);
 

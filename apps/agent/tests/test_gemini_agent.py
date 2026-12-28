@@ -443,6 +443,45 @@ def test_place_order_uses_trusted_approval_and_ignores_model_approval():
     assert "attacker" not in str(mcp.calls)
 
 
+def test_place_order_forwards_trusted_high_value_acknowledgement():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [
+        _call_response(
+            _fc(
+                "place_order",
+                {
+                    "preview_id": "223e4567-e89b-42d3-a456-426614174000",
+                    "confirm": True,
+                    "high_value_acknowledged": False,
+                },
+            )
+        ),
+        _text_response("Order placed."),
+    ]
+    agent, _, _ = _make_agent(settings, mcp, responses)
+    approval = TrustedOrderApproval(
+        approval_id="523e4567-e89b-42d3-a456-426614174000",
+        preview_id="223e4567-e89b-42d3-a456-426614174000",
+        high_value_acknowledged=True,
+    )
+
+    result = _run(agent.run("place the order", "token-abc", order_approval=approval))
+
+    assert result.tool_calls == [{"name": "place_order", "status": "ok"}]
+    assert mcp.calls == [
+        {
+            "name": "place_order",
+            "arguments": {
+                "preview_id": "223e4567-e89b-42d3-a456-426614174000",
+                "approval_id": "523e4567-e89b-42d3-a456-426614174000",
+                "confirm": True,
+                "high_value_acknowledged": True,
+            },
+        }
+    ]
+
+
 def test_place_order_rejects_preview_mismatch_with_trusted_approval():
     settings = _settings()
     mcp = FakeMcpClient(_allowed_tool_infos())

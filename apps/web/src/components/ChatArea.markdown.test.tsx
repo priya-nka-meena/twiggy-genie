@@ -105,3 +105,130 @@ describe('ToolResultView checkout preview', () => {
     expect(html).not.toContain('&#x');
   });
 });
+
+describe('customer-facing tool results', () => {
+  it('renders restaurant cards without tool names or raw JSON', () => {
+    const html = renderToStaticMarkup(
+      createElement(ToolResultView, {
+        result: {
+          name: 'search_restaurants',
+          response: {
+            restaurants: [
+              {
+                id: 'R001',
+                name: 'Dosa House',
+                city: 'Bengaluru',
+                cuisine: 'South Indian',
+                rating: 4.2,
+                is_currently_open: true,
+                eta_minutes: 25,
+                distance_km: 2.1
+              }
+            ],
+            location: { city: 'Bengaluru' }
+          }
+        }
+      })
+    );
+
+    expect(html).toContain('Dosa House');
+    expect(html).toContain('Bengaluru');
+    expect(html).not.toContain('search restaurants');
+    expect(html).not.toContain('View raw result');
+    expect(html).not.toContain('{');
+  });
+
+  it('shows a friendly empty state when restaurant search finds nothing', () => {
+    const html = renderToStaticMarkup(
+      createElement(ToolResultView, {
+        result: {
+          name: 'search_restaurants',
+          response: { restaurants: [], location: { city: 'Bengaluru' } }
+        }
+      })
+    );
+
+    expect(html).toContain('No matching restaurants found in Bengaluru');
+    expect(html).toContain('Try a different city, cuisine, or fewer filters.');
+  });
+
+  it('hides internal duplicate tool rejections', () => {
+    const html = renderToStaticMarkup(
+      createElement(ToolResultView, {
+        result: {
+          name: 'search_restaurants',
+          response: {
+            error: 'DUPLICATE_TOOL_CALL',
+            message: "Tool 'search_restaurants' was already called with these arguments"
+          }
+        }
+      })
+    );
+
+    expect(html).not.toContain('search_restaurants');
+    expect(html).not.toContain('DUPLICATE_TOOL_CALL');
+  });
+
+  it('turns tool errors into understandable recovery messages', () => {
+    const html = renderToStaticMarkup(
+      createElement(ToolResultView, {
+        result: {
+          name: 'view_cart',
+          response: { error: 'TOOL_ERROR', message: 'EMPTY_CART: Cart is empty' }
+        }
+      })
+    );
+
+    expect(html).toContain('Your cart is empty');
+    expect(html).toContain('Add a dish or ask me to find restaurants first.');
+    expect(html).not.toContain('EMPTY_CART');
+  });
+
+  it('hides tool call chips and dedupes repeated tool results in chat', () => {
+    const restaurant = {
+      id: 'R001',
+      name: 'Dosa House',
+      city: 'Bengaluru',
+      cuisine: 'South Indian',
+      rating: 4.2,
+      is_currently_open: true,
+      eta_minutes: 25,
+      distance_km: 2.1
+    };
+    const html = renderChat([
+      {
+        id: 'a1',
+        role: 'assistant',
+        text: 'Here are options.',
+        toolCalls: [
+          { name: 'search_restaurants', status: 'ok' },
+          { name: 'search_restaurants', status: 'ok' }
+        ],
+        toolResults: [
+          { name: 'search_restaurants', response: { restaurants: [restaurant], location: { city: 'Bengaluru' } } },
+          { name: 'search_restaurants', response: { restaurants: [restaurant], location: { city: 'Bengaluru' } } }
+        ]
+      }
+    ]);
+
+    expect(html).toContain('Here are options.');
+    expect(html).toContain('Dosa House');
+    expect(html).not.toContain('search restaurants');
+    expect(html).not.toContain('done');
+    expect(html.match(/Dosa House/g)?.length).toBe(1);
+  });
+
+  it('shows one empty-search state for four identical empty results', () => {
+    const emptyResponse = { restaurants: [], location: { city: 'Delhi' } };
+    const html = renderChat([
+      { id: 'a1', role: 'assistant', text: '', toolCalls: [], toolResults: [{ name: 'search_restaurants', response: emptyResponse }] },
+      { id: 'a2', role: 'assistant', text: '', toolCalls: [], toolResults: [{ name: 'search_restaurants', response: emptyResponse }] },
+      { id: 'a3', role: 'assistant', text: '', toolCalls: [], toolResults: [{ name: 'search_restaurants', response: emptyResponse }] },
+      { id: 'a4', role: 'assistant', text: '', toolCalls: [], toolResults: [{ name: 'search_restaurants', response: emptyResponse }] },
+      { id: 'a5', role: 'assistant', text: 'I couldn’t find paneer tikka in Delhi.', toolCalls: [], toolResults: [] }
+    ]);
+
+    expect(html.match(/No matching restaurants found in Delhi/g)?.length).toBe(1);
+    expect(html).toContain('I couldn’t find paneer tikka in Delhi.');
+  });
+});

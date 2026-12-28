@@ -7,7 +7,8 @@ import { AgentChatClient, AgentServiceError } from './agentClient.js';
 const orderApprovalSchema = z
   .object({
     preview_id: z.string().uuid(),
-    approval_id: z.string().uuid()
+    approval_id: z.string().uuid(),
+    high_value_acknowledged: z.literal(true).optional()
   })
   .strict();
 

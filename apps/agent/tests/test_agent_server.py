@@ -189,7 +189,11 @@ def test_forwards_valid_order_approval_to_orchestrator():
                 {
                     "message": "Confirm and place the order.",
                     "conversation_id": CONVERSATION_ID,
-                    "order_approval": {"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID},
+                    "order_approval": {
+                        "preview_id": PREVIEW_ID,
+                        "approval_id": APPROVAL_ID,
+                        "high_value_acknowledged": True,
+                    },
                 }
             ),
         )
@@ -200,6 +204,7 @@ def test_forwards_valid_order_approval_to_orchestrator():
     assert isinstance(approval, TrustedOrderApproval)
     assert approval.preview_id == PREVIEW_ID
     assert approval.approval_id == APPROVAL_ID
+    assert approval.high_value_acknowledged is True
 
 
 def test_rejects_malformed_order_approval_without_calling_orchestrator():
@@ -210,6 +215,8 @@ def test_rejects_malformed_order_approval_without_calling_orchestrator():
         {"preview_id": PREVIEW_ID},
         {"approval_id": APPROVAL_ID},
         {"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "extra": "no"},
+        {"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "high_value_acknowledged": False},
+        {"preview_id": PREVIEW_ID, "approval_id": APPROVAL_ID, "high_value_acknowledged": "yes"},
         {"preview_id": "not-a-uuid", "approval_id": APPROVAL_ID},
         {"preview_id": PREVIEW_ID, "approval_id": 123},
         "not-an-object",

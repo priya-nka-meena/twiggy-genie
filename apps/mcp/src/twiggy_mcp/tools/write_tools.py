@@ -436,9 +436,11 @@ def register_write_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
         description=(
             "Place an order from a checkout preview. Requires preview_id, a "
             "single-use approval_id from the trusted approval endpoint, and "
-            "confirm=true. confirm alone is not consent; Express enforces the "
-            "approval. This creates a real order, marks the preview used, and "
-            "clears the cart. Never retry automatically after an ambiguous timeout."
+            "confirm=true. For orders above ₹2,000, also pass "
+            "high_value_acknowledged=true after explicit user acknowledgement. "
+            "confirm alone is not consent; Express enforces the approval. This "
+            "creates a real order, marks the preview used, and clears the cart. "
+            "Never retry automatically after an ambiguous timeout."
         ),
         annotations=DESTRUCTIVE_WRITE_ANNOTATIONS,
     )
@@ -455,15 +457,22 @@ def register_write_tools(mcp: "MCPServer", client: CommerceApiClient) -> None:
             Literal[True],
             Field(description="Must be explicitly true to place the order"),
         ],
+        high_value_acknowledged: Annotated[
+            Literal[True] | None,
+            Field(description="Must be true for orders above ₹2,000"),
+        ] = None,
     ) -> PlaceOrderOutput:
         if confirm is not True:
             raise ToolError("confirm must be explicitly true to place an order")
         token = require_access_token()
+        payload: dict[str, Any] = {"preview_id": preview_id, "approval_id": approval_id, "confirm": confirm}
+        if high_value_acknowledged is True:
+            payload["high_value_acknowledged"] = True
         return await post_json(
             client,
             "/api/orders",
             access_token=token,
-            json={"preview_id": preview_id, "approval_id": approval_id, "confirm": confirm},
+            json=payload,
         )
 
     @mcp.tool(

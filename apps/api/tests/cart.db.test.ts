@@ -746,4 +746,23 @@ describe.skipIf(!testDbUrl)('persistent cart PostgreSQL integration', () => {
     expect(userBCart.body.cart.restaurant).toBeNull();
     expect(userBCart.body.cart.version).toBe(1);
   });
+
+  it('allows cart totals above the high-value threshold without treating it as acknowledgement', async () => {
+    const app = createApp(pool, { now: () => new Date('2026-12-21T06:00:00Z') });
+    const user = await createTestUser({ default_budget_paise: null });
+    const restaurantId = 'R9912';
+    const dishId = 'D9912';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 150000 });
+    const auth = { Authorization: `Bearer ${user.token}` };
+
+    const added = await request(app).post('/api/cart/items').set(auth).send({ dish_id: dishId, quantity: 2 });
+    expect(added.status).toBe(200);
+    expect(added.body.cart.subtotal_paise).toBe(300000);
+
+    const itemId = added.body.cart.items[0].id as string;
+    const updated = await request(app).patch(`/api/cart/items/${itemId}`).set(auth).send({ quantity: 3 });
+    expect(updated.status).toBe(200);
+    expect(updated.body.cart.subtotal_paise).toBe(450000);
+  });
 });

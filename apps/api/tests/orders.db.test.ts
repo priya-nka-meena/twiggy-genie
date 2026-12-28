@@ -546,4 +546,121 @@ describe.skipIf(!testDbUrl)('orders PostgreSQL integration', () => {
     const cart = await getCart(app, user.token);
     expect(cart.items).toHaveLength(1);
   });
+
+  it('rejects high-value order placement without explicit acknowledgement', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser({ default_budget_paise: null });
+    const restaurantId = 'R9713';
+    const dishId = 'D9715';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 150000 });
+
+    await addToCart(app, user.token, dishId, 2);
+    const preview = await createPreview(app, user.token);
+    expect(preview.high_value_acknowledgement_required).toBe(true);
+    expect(preview.total_paise).toBeGreaterThan(200000);
+    const approvalId = await approvePreview(app, user.token, preview.id);
+
+    const placed = await placeOrderReq(app, user.token, preview.id, approvalId);
+    expect(placed.status).toBe(422);
+    expect(placed.body.code).toBe('HIGH_VALUE_ACKNOWLEDGEMENT_REQUIRED');
+
+    const orders = await request(app).get('/api/orders').set(auth(user.token));
+    expect(orders.body.orders).toEqual([]);
+    const cart = await getCart(app, user.token);
+    expect(cart.items).toHaveLength(1);
+  });
+
+  it('places a high-value order only with explicit acknowledgement', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser({ default_budget_paise: null });
+    const restaurantId = 'R9714';
+    const dishId = 'D9716';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 150000 });
+
+    await addToCart(app, user.token, dishId, 2);
+    const preview = await createPreview(app, user.token);
+    expect(preview.high_value_acknowledgement_required).toBe(true);
+    const approvalId = await approvePreview(app, user.token, preview.id);
+
+    const placed = await placeOrderReq(app, user.token, preview.id, approvalId, {
+      high_value_acknowledged: true
+    });
+    expect(placed.status).toBe(201);
+    expect(placed.body.order.total_paise).toBeGreaterThan(200000);
+
+    const cart = await getCart(app, user.token);
+    expect(cart.items).toEqual([]);
+  });
+
+  it('places an order at exactly ₹2,000 without high-value acknowledgement', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser({ default_budget_paise: null });
+    const restaurantId = 'R9715';
+    const dishId = 'D9717';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 186667 });
+
+    await addToCart(app, user.token, dishId, 1);
+    const preview = await createPreview(app, user.token);
+    expect(preview.subtotal_paise).toBe(186667);
+    expect(preview.total_paise).toBe(200000);
+    expect(preview.high_value_acknowledgement_required).toBe(false);
+    const approvalId = await approvePreview(app, user.token, preview.id);
+
+    const placed = await placeOrderReq(app, user.token, preview.id, approvalId);
+    expect(placed.status).toBe(201);
+    expect(placed.body.order.total_paise).toBe(200000);
+  });
+
+  it('rejects order placement at ₹2,000.01 without high-value acknowledgement', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser({ default_budget_paise: null });
+    const restaurantId = 'R9716';
+    const dishId = 'D9718';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 186668 });
+
+    await addToCart(app, user.token, dishId, 1);
+    const preview = await createPreview(app, user.token);
+    expect(preview.subtotal_paise).toBe(186668);
+    expect(preview.total_paise).toBe(200001);
+    expect(preview.high_value_acknowledgement_required).toBe(true);
+    const approvalId = await approvePreview(app, user.token, preview.id);
+
+    const placed = await placeOrderReq(app, user.token, preview.id, approvalId);
+    expect(placed.status).toBe(422);
+    expect(placed.body.code).toBe('HIGH_VALUE_ACKNOWLEDGEMENT_REQUIRED');
+
+    const orders = await request(app).get('/api/orders').set(auth(user.token));
+    expect(orders.body.orders).toEqual([]);
+    const cart = await getCart(app, user.token);
+    expect(cart.items).toHaveLength(1);
+  });
+
+  it('places an order at ₹2,000.01 with explicit high-value acknowledgement', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser({ default_budget_paise: null });
+    const restaurantId = 'R9717';
+    const dishId = 'D9719';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 186668 });
+
+    await addToCart(app, user.token, dishId, 1);
+    const preview = await createPreview(app, user.token);
+    expect(preview.subtotal_paise).toBe(186668);
+    expect(preview.total_paise).toBe(200001);
+    expect(preview.high_value_acknowledgement_required).toBe(true);
+    const approvalId = await approvePreview(app, user.token, preview.id);
+
+    const placed = await placeOrderReq(app, user.token, preview.id, approvalId, {
+      high_value_acknowledged: true
+    });
+    expect(placed.status).toBe(201);
+    expect(placed.body.order.total_paise).toBe(200001);
+
+    const cart = await getCart(app, user.token);
+    expect(cart.items).toEqual([]);
+  });
 });

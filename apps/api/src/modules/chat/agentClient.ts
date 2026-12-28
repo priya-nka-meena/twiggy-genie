@@ -4,6 +4,7 @@ import type { AppEnv } from '../../config/env.js';
 export interface AgentOrderApproval {
   preview_id: string;
   approval_id: string;
+  high_value_acknowledged?: true | undefined;
 }
 
 export interface AgentTurnInput {

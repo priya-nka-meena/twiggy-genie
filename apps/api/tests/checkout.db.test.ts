@@ -269,4 +269,23 @@ describe.skipIf(!testDbUrl)('checkout PostgreSQL integration', () => {
     expect(previewRes.body.preview.total_paise).toBe(25000);
     expect(previewRes.body.preview.total_paise).toBeLessThanOrEqual(30000);
   });
+
+  it('creates a checkout preview above the high-value threshold with acknowledgement required', async () => {
+    const app = createApp(pool, { now: () => APP_NOW });
+    const user = await createTestUser({ default_budget_paise: null });
+    const restaurantId = 'R9807';
+    const dishId = 'D9809';
+    await createTestRestaurant(restaurantId);
+    await createTestDish(dishId, restaurantId, { pricePaise: 150000 });
+    const auth = { Authorization: `Bearer ${user.token}` };
+
+    const added = await request(app).post('/api/cart/items').set(auth).send({ dish_id: dishId, quantity: 2 });
+    expect(added.status).toBe(200);
+
+    const previewRes = await request(app).post('/api/checkout/preview').set(auth);
+    expect(previewRes.status).toBe(201);
+    expect(previewRes.body.preview.subtotal_paise).toBe(300000);
+    expect(previewRes.body.preview.total_paise).toBeGreaterThan(200000);
+    expect(previewRes.body.preview.high_value_acknowledgement_required).toBe(true);
+  });
 });

@@ -131,6 +131,10 @@ function assertNoCheckoutViolations(violations: GuardrailViolation[]): void {
   }
 }
 
+function enforcedCheckoutBudgetViolations(violations: GuardrailViolation[]): GuardrailViolation[] {
+  return violations.filter((violation) => violation.code !== 'HIGH_VALUE_ACKNOWLEDGEMENT_REQUIRED');
+}
+
 function buildPreviewDTO(
   preview: CheckoutPreviewRow,
   items: CartItemWithDishRow[],
@@ -201,9 +205,9 @@ export async function createCheckoutPreview(
       evaluation.profile?.default_budget_paise !== undefined
         ? { maxBudgetPaise: evaluation.profile.default_budget_paise }
         : {}),
-      highValueAcknowledged: true
+      highValueAcknowledged: false
     });
-    assertNoCheckoutViolations(budgetViolations);
+    assertNoCheckoutViolations(enforcedCheckoutBudgetViolations(budgetViolations));
 
     const expiresAt = new Date(effectiveNow.getTime() + CHECKOUT_PREVIEW_TTL_MINUTES * 60_000);
     const preview = await insertCheckoutPreview(client, {

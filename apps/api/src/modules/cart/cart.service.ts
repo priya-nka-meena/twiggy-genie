@@ -124,6 +124,10 @@ function assertValidQuantity(quantity: number): void {
   }
 }
 
+function enforcedCartBudgetViolations(violations: GuardrailViolation[]): GuardrailViolation[] {
+  return violations.filter((violation) => violation.code !== 'HIGH_VALUE_ACKNOWLEDGEMENT_REQUIRED');
+}
+
 export async function getCart(
   pool: Pool,
   userId: string,
@@ -238,12 +242,13 @@ export async function addCartItem(
       highValueAcknowledged: false
     });
 
-    if (budgetViolations.length > 0) {
+    const enforcedViolations = enforcedCartBudgetViolations(budgetViolations);
+    if (enforcedViolations.length > 0) {
       throw new CartError(
         422,
         'GUARDRAIL_VIOLATION',
-        budgetViolations.map((v) => v.message).join('; '),
-        budgetViolations
+        enforcedViolations.map((v) => v.message).join('; '),
+        enforcedViolations
       );
     }
 
@@ -334,12 +339,13 @@ export async function updateCartItemQuantity(
       highValueAcknowledged: false
     });
 
-    if (budgetViolations.length > 0) {
+    const enforcedViolations = enforcedCartBudgetViolations(budgetViolations);
+    if (enforcedViolations.length > 0) {
       throw new CartError(
         422,
         'GUARDRAIL_VIOLATION',
-        budgetViolations.map((v) => v.message).join('; '),
-        budgetViolations
+        enforcedViolations.map((v) => v.message).join('; '),
+        enforcedViolations
       );
     }
 

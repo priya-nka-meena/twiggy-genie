@@ -7,7 +7,8 @@ import { OrderError, cancelUserOrder, getUserOrder, listUserOrders, placeOrder }
 const placeOrderSchema = z.object({
   preview_id: z.string().uuid(),
   approval_id: z.string().uuid(),
-  confirm: z.literal(true)
+  confirm: z.literal(true),
+  high_value_acknowledged: z.literal(true).optional()
 });
 
 const orderIdSchema = z.string().uuid();
