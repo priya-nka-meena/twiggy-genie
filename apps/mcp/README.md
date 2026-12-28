@@ -1,84 +1,87 @@
 # Twiggy Genie MCP Server
 
-Minimal Python MCP server skeleton using the official `mcp` Python SDK and **Streamable HTTP** transport.
+Python MCP server using the official `mcp` SDK and **Streamable HTTP** transport. It exposes commerce tools to the agent while remaining a thin adapter: Express owns authentication, guardrails, pricing, and order state.
 
-## Local Setup
+## Local setup
 
 ```powershell
 cd apps\mcp
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-## Run Locally
+## Run locally
 
 ```powershell
 $env:PYTHONPATH = "src"
-uvicorn twiggy_mcp.server:app --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m twiggy_mcp.server
 ```
 
 Endpoints:
+
 - Health check: `GET http://127.0.0.1:8000/health` (public)
 - Streamable HTTP MCP endpoint: `http://127.0.0.1:8000/mcp` (requires bearer auth)
 
 ## Authentication
 
-The MCP endpoint requires a Twiggy Genie bearer token. The server verifies tokens by calling `GET {COMMERCE_API_BASE_URL}/api/profile` with the caller's `Authorization: Bearer <token>` header unchanged. A `200` response maps to an MCP `AccessToken` whose `subject` is the Express `user.id`; `401`/`403` responses reject the token. Missing, malformed, invalid, expired, and revoked tokens are rejected by the SDK bearer middleware before tools run. `/health` remains public.
+The MCP endpoint requires a Twiggy Genie bearer token. The server verifies tokens by calling `GET {COMMERCE_API_BASE_URL}/api/profile` with the caller's `Authorization: Bearer <token>` unchanged. A `200` response maps to an MCP `AccessToken` whose `subject` is the Express `user.id`; `401`/`403` reject the token. Missing, malformed, invalid, expired, and revoked tokens are rejected before tools run. `/health` remains public.
 
-The MCP adapter is intentionally thin: Express remains the source of truth for authentication, authorization, guardrails, and commerce rules.
+No tool accepts `user_id`; identity comes only from the token.
 
 ## Tools
 
-All tools require the same bearer token. Identity is derived only from the token via the SDK auth context; no tool accepts `user_id`. Read tools are `readOnlyHint=true`; write tools are not read-only and cause side effects.
+Read tools are annotated `readOnlyHint=true`; write tools cause side effects.
 
-### Read tools (no side effects)
+### Read tools
 
-- `search_restaurants` — `GET /api/restaurants`. Optional filters: `city`, `cuisine`, `diet`, `veg_only`, `jain_friendly`, `allergens`, `exclude_allergens`, `max_price_inr`, `max_spice_level`, `max_eta_minutes`, `lat`, `lng`, `sort_by`, `q`, `limit`, `offset`. Returns `{restaurants: [...], count}` with ETA fields when location is known.
-- `get_menu` — `GET /api/restaurants/{restaurant_id}/menu`. Requires `restaurant_id` (`R\d{3,}`). Optional dish filters: `q`, `diet`, `veg_only`, `jain_friendly`, `allergens`, `exclude_allergens`, `max_price_inr`, `min_spice`, `max_spice`, `max_prep_minutes`, `limit`, `offset`. Returns `{restaurant, dishes, count}`.
-- `view_cart` — `GET /api/cart`. No parameters. Returns `{cart}`.
-- `track_order` — `GET /api/orders/{order_id}`. Requires `order_id` (UUID). Returns `{order}` with derived timestamp-based status and timing fields. Missing or foreign orders surface as `ORDER_NOT_FOUND`.
+| Tool | Backing endpoint | Notes |
+|---|---|---|
+| `get_delivery_location` | `GET /api/profile/delivery-location` | Resolved city/source; no coordinates. |
+| `get_profile_preferences` | `GET /api/profile` | Diet, allergens, city, budget, spice. |
+| `list_addresses` | `GET /api/addresses` | Coordinates omitted. |
+| `resolve_address` | `POST /api/addresses/resolve` | Geocodes without saving. |
+| `search_restaurants` | `GET /api/restaurants` | Supports `include_closed`; closed excluded by default. |
+| `get_menu` | `GET /api/restaurants/:id/menu` | Restaurant + dishes; closed restaurants remain viewable. |
+| `view_cart` | `GET /api/cart` | Current user's cart. |
+| `track_order` | `GET /api/orders/:id` | Derived status and timing. |
 
-### Write tools (side effects)
+### Write tools
 
-- `add_to_cart` — `POST /api/cart/items`. Requires `dish_id` (`D\d{4,}`) and `quantity` (1-20). Adds quantity to the authenticated user's cart; Express revalidates dish availability, single-restaurant consistency, quantity limits, budget, and guardrails. Returns `{cart}`. Not idempotent.
-- `preview_order` — `POST /api/checkout/preview`. No parameters. Creates a checkout preview for the current cart and returns `{preview}` with server-calculated `id`, `items`, charges, `total_*`, `expires_at`, and `high_value_acknowledgement_required`. No local pricing.
-- `place_order` — `POST /api/orders`. Requires `preview_id` (UUID) and `confirm=true` (schema `const: true`; runtime also rejects non-true). Creates a real order, marks the preview used, and clears the cart. Returns `{order}`. Never retry automatically after an ambiguous timeout. Accepts no price, subtotal, fee, tax, status, or `user_id` arguments.
-- `cancel_order` — `POST /api/orders/{order_id}/cancel`. Requires `order_id` (UUID). Cancels an owned order when eligible and returns `{order}`. Delivered or already-cancelled orders return `ORDER_NOT_CANCELLABLE`.
+| Tool | Backing endpoint | Notes |
+|---|---|---|
+| `add_to_cart` | `POST /api/cart/items` | `dish_id` + `quantity` 1-20; Express revalidates guardrails. |
+| `update_cart_item` | `PATCH /api/cart/items/:itemId` | Quantity 1-20; revalidates cart. |
+| `remove_cart_item` | `DELETE /api/cart/items/:itemId` | Returns updated cart. |
+| `clear_cart` | `DELETE /api/cart` | Idempotent clear. |
+| `save_address` | `POST|PATCH /api/addresses[/:id]` | Requires `confirm=true` after user confirmation. |
+| `set_default_address` | `PATCH /api/addresses/:id` | Sets `is_default=true`. |
+| `update_profile_preferences` | `GET|PATCH /api/profile` | Diet, allergens add/remove, budget, spice. |
+| `preview_order` | `POST /api/checkout/preview` | Server-calculated preview; no local pricing. |
+| `place_order` | `POST /api/orders` | Requires `preview_id`, `approval_id`, `confirm=true`; destructive. |
+| `cancel_order` | `POST /api/orders/:id/cancel` | Only when derived status allows. |
 
-### Order workflow
+## Order workflow and approval boundary
 
-Mandatory flow: `preview_order` → review the returned preview → `place_order(preview_id, confirm=true)`. `place_order` never bypasses checkout preview and never accepts client-supplied monetary fields.
+Mandatory flow for the Genie agent:
 
-### Confirmation boundary (important)
+1. Build the cart with `add_to_cart`.
+2. Call `preview_order` and show the complete preview (items, charges, total, expiry) to the user.
+3. The user approves the checkout preview in the Genie UI, which calls `POST /api/checkout/previews/:previewId/approve` and returns a single-use `approval_id`.
+4. Only then may the agent call `place_order(preview_id, approval_id, confirm=true)`.
+5. If the cart changes or the preview expires, generate a fresh preview and approval.
 
-`preview_id` and `confirm=true` validate checkout state, freshness, and single-use behavior; they are **not** proof of human consent. `confirm` is a model-generated tool argument — the MCP server cannot verify that a human approved the order. External MCP hosts control their own user-approval UX, and not all clients enforce approval automatically. Phase 4/5 Genie must enforce explicit user approval before invoking `place_order`; do not treat `confirm=true` as consent.
+`confirm=true` is required by the schema, but it is **not** proof of human consent. `place_order` also requires `approval_id` from the trusted approval endpoint; Express enforces preview freshness, cart version, totals, guardrails, and single-use approval inside a transaction. External MCP clients must implement their own approval UX and obtain `approval_id` from the same endpoint.
 
-### Phase 4 confirmation contract (application-level, not yet implemented)
-
-This is a requirement for the Genie agent, not an existing guarantee of the MCP tools:
-
-1. Agent builds the cart (`add_to_cart`).
-2. Agent calls `preview_order`.
-3. Agent shows the complete preview (items, charges, total, expiry) to the user.
-4. Agent waits for the user's explicit "yes".
-5. Only after approval may the application invoke `place_order(preview_id, confirm=true)`.
-6. If the user changes the cart, generate a fresh preview.
-7. If the preview expires or becomes stale, generate a new preview.
-8. "Just order it" must not bypass the preview-and-approval step.
-
-### Error behavior
+## Error behavior
 
 Backend and transport failures return MCP tool errors (`isError=true`) preserving codes such as `EMPTY_CART`, `GUARDRAIL_VIOLATION`, `DISH_NOT_FOUND`, `DIFFERENT_RESTAURANT`, `PREVIEW_NOT_FOUND`, `PREVIEW_STALE`, `PREVIEW_EXPIRED`, `PREVIEW_ALREADY_USED`, `ORDER_NOT_FOUND`, `ORDER_NOT_CANCELLABLE`, `VALIDATION_ERROR`, `HTTP_404`, `TIMEOUT`, and `CONNECTION_ERROR`.
 
 ## Connect an MCP client
 
-1. Start the Express API and MCP server locally (see Run Locally).
-2. Obtain a bearer token. For local/dev testing, `POST /api/eval/token` issues a short-lived eval token (no auth required outside production; production requires `x-eval-secret`):
-   ```powershell
-   curl -X POST http://localhost:5000/api/eval/token -H "Content-Type: application/json" -d "{}"
-   ```
-   Or use `POST /api/auth/login` / `POST /api/auth/signup` for a real session token.
+1. Start the Express API and MCP server locally.
+2. Obtain a bearer token:
+   - Dev/eval: `POST /api/eval/token` (production requires `x-eval-secret`).
+   - Real user: `POST /api/auth/login` or `POST /api/auth/signup`.
 3. Configure a compatible MCP client for **Streamable HTTP** at `http://127.0.0.1:8000/mcp` with `Authorization: Bearer <token>`.
 4. MCP Inspector:
    - `npx @modelcontextprotocol/inspector`
@@ -86,11 +89,12 @@ Backend and transport failures return MCP tool errors (`isError=true`) preservin
    - URL: `http://127.0.0.1:8000/mcp`
    - Add the bearer token in Inspector's auth settings, then **Connect** to complete the MCP `initialize` handshake.
 
-External MCP client test: **pending** — not yet executed against a real external client.
+Never commit real tokens or credentials.
 
-## Environment Variables
+## Environment variables
 
 Configured via root `.env` (see `.env.example`):
+
 - `MCP_HOST` (default `127.0.0.1`)
 - `MCP_PORT` (default `8000`)
 - `MCP_ALLOWED_HOSTS` (default `127.0.0.1:*,localhost:*`)
@@ -98,8 +102,6 @@ Configured via root `.env` (see `.env.example`):
 - `COMMERCE_API_BASE_URL` (default `http://localhost:5000`; Express origin, no `/api` suffix)
 - `COMMERCE_API_TIMEOUT_SECONDS` (default `10`)
 - `MCP_ISSUER_URL` (default `http://127.0.0.1:8000`; SDK-required placeholder, not used for token verification)
-
-Never commit real tokens or credentials. Obtain a token from `POST /api/eval/token` (dev/eval), `POST /api/auth/login`, or `POST /api/auth/signup`, and send it as `Authorization: Bearer <token>`.
 
 ## Tests
 
@@ -109,6 +111,6 @@ $env:PYTHONPATH = "src"
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-## MCP SDK Version
+## MCP SDK version
 
-Pinned to `mcp==2.3.0` in `requirements.txt` and `pyproject.toml`. This matches the installed SDK v2 APIs used here: `mcp.server.mcpserver.MCPServer`, `mcp.server.auth.settings.AuthSettings`, `mcp.server.auth.provider.AccessToken`, and `mcp.server.auth.middleware.bearer_auth.BearerAuthBackend`.
+Pinned to `mcp==2.3.0` in `requirements.txt` and `pyproject.toml`.
