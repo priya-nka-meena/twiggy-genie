@@ -195,7 +195,11 @@ class GeminiAgent:
         if genai_client is None:
             if not settings.gemini_api_key:
                 raise AgentError("CONFIG_ERROR", "GEMINI_API_KEY is required")
-            self._genai_client = genai.Client(api_key=settings.gemini_api_key)
+            timeout_ms = max(1, int(round(settings.gemini_timeout_seconds * 1000)))
+            self._genai_client = genai.Client(
+                api_key=settings.gemini_api_key,
+                http_options=types.HttpOptions(timeout=timeout_ms),
+            )
         else:
             self._genai_client = genai_client
         if not settings.gemini_model:
@@ -352,9 +356,8 @@ class GeminiAgent:
         max_attempts = 2 if allow_retry else 1
         for attempt in range(max_attempts):
             try:
-                models = getattr(self._genai_client, "models", None) or getattr(
-                    getattr(self._genai_client, "aio", None), "models", None
-                )
+                aio_models = getattr(getattr(self._genai_client, "aio", None), "models", None)
+                models = aio_models if aio_models is not None else getattr(self._genai_client, "models", None)
                 if models is None:
                     raise AgentError("CONFIG_ERROR", "Gemini client does not expose models.generate_content")
                 result = models.generate_content(

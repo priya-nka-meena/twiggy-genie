@@ -922,17 +922,19 @@ def test_gemini_runtime_error_includes_sanitized_detail():
     assert "[redacted]" in exc_info.value.message
 
 
-def test_generate_prefers_sync_models_over_aio():
+def test_generate_prefers_async_models():
     settings = _settings()
     mcp = FakeMcpClient(_allowed_tool_infos())
     sync_calls = []
+    aio_calls = []
 
     def sync_generate_content(*, model, contents, config):
         sync_calls.append(model)
         return _text_response("Sync ok")
 
     async def aio_generate_content(*, model, contents, config):
-        raise AssertionError("aio models should not be used")
+        aio_calls.append(model)
+        return _text_response("Async ok")
 
     genai_client = SimpleNamespace(
         models=SimpleNamespace(generate_content=sync_generate_content),
@@ -942,15 +944,46 @@ def test_generate_prefers_sync_models_over_aio():
 
     result = _run(agent.run("hello", "token-abc"))
 
-    assert result.text == "Sync ok"
-    assert sync_calls == ["gemini-test"]
+    assert result.text == "Async ok"
+    assert aio_calls == ["gemini-test"]
+    assert sync_calls == []
     assert mcp.calls == []
+
+
+def test_gemini_client_uses_configured_http_timeout(monkeypatch):
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(genai, "Client", FakeClient)
+    settings = _settings(gemini_api_key="test-key", gemini_timeout_seconds=7.5)
+
+    GeminiAgent(settings, mcp_client_factory=lambda token: FakeMcpClient(_allowed_tool_infos()))
+
+    http_options = captured["http_options"]
+    assert isinstance(http_options, types.HttpOptions)
+    assert http_options.timeout == 7500
 
 
 def test_transient_read_error_retries_once_and_succeeds():
     settings = _settings()
     mcp = FakeMcpClient(_allowed_tool_infos())
     responses = [httpx.ReadError("read failed"), _text_response("Recovered.")]
+    agent, genai_client, _ = _make_agent(settings, mcp, responses)
+
+    result = _run(agent.run("hello", "token-abc"))
+
+    assert result.text == "Recovered."
+    assert len(genai_client.calls) == 2
+    assert mcp.calls == []
+
+
+def test_gemini_read_timeout_retries_once_and_succeeds():
+    settings = _settings()
+    mcp = FakeMcpClient(_allowed_tool_infos())
+    responses = [httpx.ReadTimeout("timed out"), _text_response("Recovered.")]
     agent, genai_client, _ = _make_agent(settings, mcp, responses)
 
     result = _run(agent.run("hello", "token-abc"))

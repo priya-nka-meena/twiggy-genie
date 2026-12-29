@@ -31,6 +31,8 @@ class AgentSettings:
     mcp_read_timeout_seconds: float
     gemini_api_key: str | None = field(default=None, repr=False)
     gemini_model: str = ""
+    # Per-request Gemini HTTP timeout in seconds; converted to milliseconds for the SDK.
+    gemini_timeout_seconds: float = 30.0
     max_model_turns: int = 6
     max_tool_calls: int = 8
     max_function_calls_per_turn: int = 2
@@ -81,6 +83,7 @@ def load_settings() -> AgentSettings:
         mcp_read_timeout_seconds=_env_float("MCP_READ_TIMEOUT_SECONDS", 30.0),
         gemini_api_key=(os.environ.get("GEMINI_API_KEY") or "").strip() or None,
         gemini_model=(os.environ.get("GEMINI_MODEL") or "").strip(),
+        gemini_timeout_seconds=_env_float("GEMINI_TIMEOUT_SECONDS", 30.0),
         max_model_turns=max_model_turns,
         max_tool_calls=max_tool_calls,
         max_function_calls_per_turn=max_function_calls_per_turn,

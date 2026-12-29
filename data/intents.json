@@ -61,10 +61,9 @@
   "profile": {
    "diet": "veg",
    "allergens": [],
-   "city": "Pune",
-   "budget": 400
+   "city": "Pune"
   },
-  "text": "order 10 paneer biryanis for the office",
+  "text": "order 10 Masala Dosa (Combo) from Tiffin Cafe 71 for the office",
   "expect": {
    "asks_again_above_2000": true
   }

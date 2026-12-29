@@ -10,6 +10,7 @@ def test_load_settings_defaults(monkeypatch):
         "MCP_READ_TIMEOUT_SECONDS",
         "GEMINI_API_KEY",
         "GEMINI_MODEL",
+        "GEMINI_TIMEOUT_SECONDS",
         "MAX_MODEL_TURNS",
         "MAX_TOOL_CALLS",
         "MAX_FUNCTION_CALLS_PER_TURN",
@@ -24,6 +25,7 @@ def test_load_settings_defaults(monkeypatch):
     assert settings.mcp_read_timeout_seconds == 30.0
     assert settings.gemini_api_key is None
     assert settings.gemini_model == ""
+    assert settings.gemini_timeout_seconds == 30.0
     assert settings.max_model_turns == 6
     assert settings.max_tool_calls == 8
     assert settings.max_function_calls_per_turn == 2
@@ -67,6 +69,19 @@ def test_load_settings_gemini_and_limits_override(monkeypatch):
     assert settings.max_model_turns == 3
     assert settings.max_tool_calls == 5
     assert settings.max_function_calls_per_turn == 2
+
+
+def test_load_settings_gemini_timeout_override(monkeypatch):
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "12.5")
+    settings = load_settings()
+    assert settings.gemini_timeout_seconds == 12.5
+
+
+@pytest.mark.parametrize("value", ["not-a-number", "0", "-1", "nan", "inf", "-inf"])
+def test_load_settings_invalid_gemini_timeout_raises(monkeypatch, value):
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", value)
+    with pytest.raises(ValueError, match="GEMINI_TIMEOUT_SECONDS"):
+        load_settings()
 
 
 def test_load_settings_api_override(monkeypatch):
